@@ -1,0 +1,87 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Privacy gates (manifest allow-list, tracking grep)
+        run: |
+          set -e
+          # Exact permission allow-list: INTERNET only, and only in
+          # this companion — the rustyhome launcher declares none
+          # of it. Anything else fails the build.
+          python3 - <<'PYEOF'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          ns = "{http://schemas.android.com/apk/res/android}name"
+          root = ET.parse("android/app/src/main/AndroidManifest.xml").getroot()
+          declared = {el.get(ns) for el in root.iter("uses-permission")}
+          allowed = {"android.permission.INTERNET"}
+          if declared != allowed:
+              print(f"FAIL: manifest permissions {sorted(declared)} "
+                    f"!= allow-list {sorted(allowed)}")
+              sys.exit(1)
+          print("manifest permission allow-list ok:", sorted(declared))
+          PYEOF
+          if grep -rniE 'analytics|telemetry|crashlytics|sentry|firebase|admob|play-services' \
+              android/app/src/main/java android/app/build.gradle.kts; then
+            echo "FAIL: tracking/ads marker found"
+            exit 1
+          fi
+          echo "privacy gates ok"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Host tests (pure-Java feed core)
+        run: |
+          set -e
+          javac -d /tmp/rh-feed-test \
+            android/app/src/main/java/dev/rustyhome/feed/FeedItem.java \
+            android/app/src/main/java/dev/rustyhome/feed/FeedSource.java \
+            android/app/src/main/java/dev/rustyhome/feed/FeedParser.java \
+            android/tools/FeedParserTest.java
+          java -cp /tmp/rh-feed-test dev.rustyhome.feed.FeedParserTest
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          # Default package set includes the removed 'tools' package.
+          packages: "platform-tools"
+
+      - name: Install SDK packages (platform 35, build-tools)
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: APK report
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh "$APK"
+          echo "APK size bytes: $(stat -c%s "$APK")" >> "$GITHUB_STEP_SUMMARY"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump permissions "$APK" || true
+          unzip -l "$APK" | tail -20
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustyfeed-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

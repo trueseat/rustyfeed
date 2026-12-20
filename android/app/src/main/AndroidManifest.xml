@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  rustyfeed (rustyhome Feed) manifest. This companion is the ONLY
+  rustyhome app with INTERNET, by design: the launcher itself
+  never gets it. Exactly one permission is declared, enforced by
+  the CI privacy gate in .github/workflows/android.yml. No
+  accounts, no tracking, no ads; the network is used solely to
+  fetch the public Reddit/Wykop RSS feeds the user configured.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Package visibility: only to find a browser for item taps. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:hardwareAccelerated="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="rustyhome Feed"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:supportsRtl="true"
+        android:theme="@style/FeedTheme"
+        android:usesCleartextTraffic="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="rustyhome Feed">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="rustyhome Feed settings" />
+
+        <!--
+          -1 panel provider. Exported because the launcher is a
+          different app; the caller package/uid pair from the
+          app:// data URI is verified in onBind and on every
+          binder call (FeedOverlayService). service.api.version
+          is the protocol negotiation meta-data clients read
+          before binding: 4 = windowAttached2 + setActivityState
+          (all methods are implemented regardless).
+        -->
+        <service
+            android:name=".FeedOverlayService"
+            android:exported="true"
+            android:label="rustyhome Feed">
+            <intent-filter>
+                <action android:name="com.android.launcher3.WINDOW_OVERLAY" />
+            </intent-filter>
+            <meta-data
+                android:name="service.api.version"
+                android:value="4" />
+        </service>
+    </application>
+</manifest>

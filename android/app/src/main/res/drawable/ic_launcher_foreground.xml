@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- House (rustyhome) with feed arcs: the -1 panel companion. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#E8E8E8"
+        android:pathData="M40,26 L66,48 L59,48 L59,82 L47,82 L47,64 L33,64 L33,82 L21,82 L21,48 L14,48 Z" />
+    <path
+        android:fillColor="#4FC3D9"
+        android:pathData="M66,66 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+    <path
+        android:strokeColor="#4FC3D9"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M60,50 a22,22 0 0,1 16,16" />
+    <path
+        android:strokeColor="#4FC3D9"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M60,36 a36,36 0 0,1 26,26" />
+</vector>

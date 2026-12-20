@@ -1,0 +1,120 @@
+# Feed companion: protocol, endpoints, limits
+
+## Overlay protocol (provider side)
+
+The -1 panel is a bound service, not a launcher view. The
+launcher binds an intent with action
+`com.android.launcher3.WINDOW_OVERLAY` and data
+`app://<launcher-package>:<launcher-uid>` (clients may append
+`?v=<client-version>&cv=<...>`), after reading the
+`service.api.version` meta-data on the service. This companion
+declares version **4** and implements every method, so clients
+gating on 3 (`windowAttached2`), 4 (`setActivityState`) or 7
+(`redraw`) all work.
+
+Verification: `onBind` requires the `app://` scheme, a package
+that exists, and a uid that package actually owns; every binder
+call afterwards must come from that uid (or our own process).
+Anything else gets no binder / ignored calls.
+
+Window: `windowAttached(LayoutParams, callback, flags)` or
+`windowAttached2(Bundle, callback)` (params under the
+`"layout_params"` bundle key) hands over the launcher window's
+`LayoutParams`. The panel is added as our own
+`TYPE_APPLICATION_PANEL` sub-window with that token, full display
+width, translated from `x = -width` (progress 0) to `x = 0`
+(progress 1) as `onScroll` reports. `endScroll` snaps to the
+nearest end; `openOverlay`/`closeOverlay` animate; progress is
+reported back via `overlayScrollChanged` on every change, plus
+`overlayStatusChanged(1)` at fully open and `(0)` at fully
+closed. `onPause`/`setActivityState(0)` settles a half-open
+panel closed; a fully open panel stays open (the system hides
+the sub-window with its parent). `windowDetached` removes the
+panel window. Voice detection and search are declined
+(`false`/`null`).
+
+**AIDL method order is the wire protocol.** Transaction codes
+are assigned by position in
+`ILauncherOverlay.aidl`/`ILauncherOverlayCallback.aidl`; the
+order matches the established interface (1 `startScroll` …
+17 `startSearch`, 18 `redraw` appended). Never reorder or insert
+in the middle.
+
+## Feed endpoints
+
+Public, no login, no API keys:
+
+| Source | URL | Format |
+| --- | --- | --- |
+| Reddit | `https://www.reddit.com/r/<sub>/.rss` | Atom (despite the suffix) |
+| Wykop main | `https://wykop.pl/rss/` | RSS 2.0 |
+| Wykop tag | `https://wykop.pl/tag/<tag>/rss/` | RSS 2.0 (historical) |
+
+Notes from verification on 2026-12-20:
+
+- Wykop main RSS is live and current.
+- The Wykop per-tag form returned **HTTP 404**. Tag sources are
+  still attempted (the URL is the documented historical shape and
+  may return); a failing tag shows as a per-source error while
+  the main feed keeps working.
+- Reddit unauthenticated RSS is aggressively rate limited
+  (2026 reports: roughly one request per minute per address,
+  then HTTP 429; some reports claim the feeds were wound down in
+  late 2026). Mitigations here: all configured subreddits are
+  combined into **one** multireddit request
+  (`/r/a+b+c/.rss`, per-item source from the Atom category term),
+  a 60 s local rate floor per source even on manual refresh,
+  conditional GET, and offline cache fallback. If Reddit returns
+  429/404, that surfaces as a per-source error, not a crash or an
+  empty panel when a cache exists.
+
+## Fetch, cache, refresh
+
+- `HttpURLConnection`, HTTPS only, descriptive User-Agent with no
+  device/user identifiers, 10 s connect / 15 s read timeouts,
+  2 MB body cap.
+- On-disk cache per source URL (`filesDir/feed-cache/`, body +
+  meta with ETag/Last-Modified/fetched-at/last-attempt). Within
+  the TTL (default 30 min; selectable 15 min–6 h or manual-only)
+  the cache is served with no network. After the TTL a
+  conditional GET revalidates; 304 refreshes the timestamp.
+- Offline/error: any cached copy, however old, is served marked
+  stale with the error shown in the panel status line.
+- Sources fetch sequentially with a pause between network
+  requests. Refresh triggers: panel reaches fully open, app
+  resume, Settings save, Refresh button (bypasses TTL, not the
+  rate floor). No background polling, alarms or workers.
+- Parser: purpose-written XML pull tokenizer (pure Java, shared
+  with the host test; XXE-safe by construction — DTDs skipped,
+  only predefined + numeric entities expanded). Handles RSS 2.0
+  and Atom, CDATA, RFC 822 and ISO 8601 dates. A document with
+  no feed/channel element (e.g. an HTML error page) is an error,
+  not an empty feed.
+- Merge: dedupe by normalized link (tracking params stripped),
+  newest first, undated last, max 100 items. Caps: 10
+  subreddits, 5 Wykop tags, 200 items per feed.
+
+## Privacy
+
+Exactly one permission: `INTERNET`, in this companion only. The
+launcher app declares no `INTERNET` and this repo must never be
+merged into it. No accounts, no tracking, no ads, no third-party
+dependencies. Feed XML and settings stay on-device
+(`allowBackup=false`). Tapping an item opens the link in the
+user's browser. CI enforces the permission allow-list and greps
+for tracking/ads markers.
+
+## Known limits (0.1.0)
+
+- Not yet device-verified against a real launcher binding; the
+  rustyhome client side is a separate track. Panel geometry
+  assumes a left-edge (LTR) panel; RTL mirroring is not done.
+- No images/thumbnails at all (deliberate: old-device light).
+- Wykop tag feeds currently 404 upstream (see above).
+- Reddit may 429 or refuse unauthenticated RSS depending on
+  network; cache + error states cover it, there is no login
+  fallback by design.
+- `setActivityState` flag bits vary by client revision; only
+  zero (stopped) vs non-zero (coming forward) is interpreted.
+- Feed XML is decoded as UTF-8 regardless of the declared
+  encoding (both sources serve UTF-8).
