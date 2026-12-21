@@ -33,7 +33,12 @@ import com.google.android.libraries.launcherclient.ILauncherOverlayCallback;
  * that uid. The launcher then hands over its window LayoutParams
  * (windowAttached, or windowAttached2 with the params in the bundle
  * under "layout_params"); the panel is added as our own
- * TYPE_APPLICATION_PANEL sub-window using that token, translated
+ * TYPE_APPLICATION window using that token (the token is the
+ * launcher activity's app token, not a parent window token, so a
+ * sub-window type such as TYPE_APPLICATION_PANEL ends up behind
+ * the launcher window for input: visible through the transparent
+ * home screen but never receiving touches — the 0.2.0
+ * "feed does not scroll" bug), translated
  * in from the left edge as onScroll progress goes 0 -&gt; 1.
  *
  * All view work happens on the main thread; binder entry points
@@ -116,6 +121,12 @@ public final class FeedOverlayService extends Service
     }
 
     @Override
+    public void onCloseRequest() {
+        scrolling = false;
+        snapTo(0f);
+    }
+
+    @Override
     public void onOpenSettings() {
         Intent intent = new Intent(this, SettingsActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -141,11 +152,11 @@ public final class FeedOverlayService extends Service
         panelParams = new WindowManager.LayoutParams(
                 width,
                 WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.TYPE_APPLICATION,
+                panelFlags(progress),
                 PixelFormat.TRANSLUCENT);
         panelParams.token = token;
+        panelParams.setTitle("rustyhome feed panel");
         panelParams.gravity = Gravity.TOP | Gravity.LEFT;
         panelParams.x = offsetFor(progress, width);
         panelParams.y = 0;
@@ -182,6 +193,26 @@ public final class FeedOverlayService extends Service
         return metrics.widthPixels;
     }
 
+    /**
+     * Window flags for a given openness. At rest (fully closed)
+     * the full-screen panel must be untouchable so it can never
+     * swallow home-screen touches; as soon as it starts opening
+     * it becomes touchable so the list/chips/buttons receive the
+     * next touch (input target is chosen at touch-down, so the
+     * opening swipe itself still belongs to the launcher).
+     * NOT_FOCUSABLE keeps key/IME focus with the launcher; it
+     * does not block touch.
+     */
+    static int panelFlags(float progress) {
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+        if (progress <= 0f) {
+            flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        }
+        return flags;
+    }
+
     private static int offsetFor(float progress, int width) {
         return Math.round(-(1f - clamp(progress)) * width);
     }
@@ -198,8 +229,10 @@ public final class FeedOverlayService extends Service
             int width = displayWidthPx();
             if (panelParams.width != width) panelParams.width = width;
             int x = offsetFor(progress, width);
-            if (panelParams.x != x) {
+            int flags = panelFlags(progress);
+            if (panelParams.x != x || panelParams.flags != flags) {
                 panelParams.x = x;
+                panelParams.flags = flags;
                 try {
                     windowManager.updateViewLayout(panelView, panelParams);
                 } catch (IllegalArgumentException ignored) {

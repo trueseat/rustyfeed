@@ -25,6 +25,11 @@ public final class MainActivity extends Activity
     }
 
     @Override
+    public void onCloseRequest() {
+        finish();
+    }
+
+    @Override
     public void onOpenSettings() {
         startActivity(new Intent(this, SettingsActivity.class));
     }

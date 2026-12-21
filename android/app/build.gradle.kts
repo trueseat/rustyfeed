@@ -14,8 +14,8 @@ android {
         // Literal version info (F-Droid checkupdates reads these,
         // never runs Gradle). Scheme mirrors rustyhome:
         // versionCode = major*10000 + minor*100 + patch.
-        versionCode = 200
-        versionName = "0.2.0"
+        versionCode = 201
+        versionName = "0.2.1"
     }
 
     // Release signing from environment only (CI secrets); the

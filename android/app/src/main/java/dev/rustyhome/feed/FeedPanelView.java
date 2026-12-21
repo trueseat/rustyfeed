@@ -44,6 +44,8 @@ public final class FeedPanelView extends LinearLayout
 
     public interface Host {
         void onOpenSettings();
+        /** Swipe-left-to-close on the panel (not on chip rows). */
+        void onCloseRequest();
     }
 
     static final int COLOR_BG = Color.rgb(0x12, 0x12, 0x12);
@@ -64,6 +66,8 @@ public final class FeedPanelView extends LinearLayout
     private final java.util.List<Button> windowChips = new ArrayList<>();
     private final java.util.List<Button> sourceChips = new ArrayList<>();
     private ListView listView;
+    private View windowChipRow;
+    private View sourceChipRow;
     private float pullStartY = -1;
     private static final ExecutorService IMAGE_POOL = Executors.newFixedThreadPool(2);
     private static final LruCache<String, Bitmap> IMAGE_CACHE =
@@ -116,8 +120,10 @@ public final class FeedPanelView extends LinearLayout
         header.addView(settingsButton);
         addView(header);
         settings = FeedSettings.load(context);
-        addView(chipRow(true));
-        addView(chipRow(false));
+        windowChipRow = chipRow(true);
+        addView(windowChipRow);
+        sourceChipRow = chipRow(false);
+        addView(sourceChipRow);
 
         statusView = new TextView(context);
         statusView.setTextColor(COLOR_MUTED);
@@ -159,6 +165,9 @@ public final class FeedPanelView extends LinearLayout
         emptyView.setGravity(Gravity.CENTER);
         emptyView.setPadding(dp(24), dp(24), dp(24), dp(24));
         emptyView.setVisibility(GONE);
+        // Never let the empty-state overlay eat list touches.
+        emptyView.setClickable(false);
+        emptyView.setFocusable(false);
         body.addView(emptyView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -166,6 +175,74 @@ public final class FeedPanelView extends LinearLayout
         addView(body, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         updateStatus();
+    }
+
+    private float closeSwipeStartX = -1;
+    private float closeSwipeStartY = -1;
+    private boolean closeSwipeArmed;
+
+    /**
+     * Horizontal swipe-left closes the -1 panel (the reverse of
+     * the opening swipe). Vertical movement is left entirely to
+     * the ListView, and swipes starting on the chip rows are
+     * left to their HorizontalScrollViews. Interception only
+     * happens once the gesture is clearly horizontal, so list
+     * scrolling and chip scrolling are unaffected.
+     */
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                closeSwipeStartX = e.getX();
+                closeSwipeStartY = e.getY();
+                closeSwipeArmed = !isInChipRows(e.getY());
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (closeSwipeArmed && closeSwipeStartX >= 0) {
+                    float dx = e.getX() - closeSwipeStartX;
+                    float dy = e.getY() - closeSwipeStartY;
+                    if (dx < -dp(24) && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                        return true;
+                    }
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                closeSwipeArmed = false;
+                closeSwipeStartX = -1;
+                break;
+            default:
+                break;
+        }
+        return super.onInterceptTouchEvent(e);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        if (closeSwipeArmed && closeSwipeStartX >= 0) {
+            float dx = e.getX() - closeSwipeStartX;
+            if (e.getActionMasked() == MotionEvent.ACTION_UP
+                    && dx < -dp(72)) {
+                closeSwipeArmed = false;
+                closeSwipeStartX = -1;
+                if (host != null) host.onCloseRequest();
+                return true;
+            }
+            if (e.getActionMasked() == MotionEvent.ACTION_UP
+                    || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                closeSwipeArmed = false;
+                closeSwipeStartX = -1;
+            }
+            return true;
+        }
+        return super.onTouchEvent(e);
+    }
+
+    private boolean isInChipRows(float y) {
+        return (windowChipRow != null
+                    && y >= windowChipRow.getTop() && y < windowChipRow.getBottom())
+                || (sourceChipRow != null
+                    && y >= sourceChipRow.getTop() && y < sourceChipRow.getBottom());
     }
 
     @Override
@@ -310,12 +387,18 @@ public final class FeedPanelView extends LinearLayout
             }
         } else {
             emptyView.setVisibility(GONE);
+        // Never let the empty-state overlay eat list touches.
+        emptyView.setClickable(false);
+        emptyView.setFocusable(false);
         }
     }
 
     private void showEmpty(String text) {
         if (text.isEmpty()) {
             emptyView.setVisibility(GONE);
+        // Never let the empty-state overlay eat list touches.
+        emptyView.setClickable(false);
+        emptyView.setFocusable(false);
             return;
         }
         emptyView.setText(text);

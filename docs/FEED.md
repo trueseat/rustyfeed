@@ -21,13 +21,22 @@ Window: `windowAttached(LayoutParams, callback, flags)` or
 `windowAttached2(Bundle, callback)` (params under the
 `"layout_params"` bundle key) hands over the launcher window's
 `LayoutParams`. The panel is added as our own
-`TYPE_APPLICATION_PANEL` sub-window with that token, full display
+`TYPE_APPLICATION` window with that token (the token is the
+launcher activity's app token; a sub-window type such as
+`TYPE_APPLICATION_PANEL` sits behind the launcher window for
+input — visible through the transparent home screen but never
+receiving touches, which was the 0.2.0 "feed does not scroll"
+bug), full display
 width, translated from `x = -width` (progress 0) to `x = 0`
 (progress 1) as `onScroll` reports. `endScroll` snaps to the
 nearest end; `openOverlay`/`closeOverlay` animate; progress is
 reported back via `overlayScrollChanged` on every change, plus
 `overlayStatusChanged(1)` at fully open and `(0)` at fully
-closed. `onPause`/`setActivityState(0)` settles a half-open
+closed. At rest (progress 0) the panel window carries
+`FLAG_NOT_TOUCHABLE` so it can never swallow home touches; it
+becomes touchable as soon as it starts opening, so the list,
+chips and buttons receive touches (vertical list scroll, chip
+rows, swipe-left on the panel closes it). `onPause`/`setActivityState(0)` settles a half-open
 panel closed; a fully open panel stays open (the system hides
 the sub-window with its parent). `windowDetached` removes the
 panel window. Voice detection and search are declined
@@ -136,3 +145,13 @@ for tracking/ads markers.
 - Generic RSS/Atom/JSON Feed URLs, OPML import/export (SAF).
 - Local read/saved state (long-press saves), pull-to-refresh,
   optional images (off by default, small memory cache).
+
+
+## 0.2.1: panel touch/scroll fix
+
+The -1 panel could not be scrolled on device: it was added as a
+`TYPE_APPLICATION_PANEL` sub-window on the launcher's app token,
+so it rendered (through the transparent home screen) but input
+went to the launcher window on top of it. The panel is now a
+`TYPE_APPLICATION` window, untouchable only while fully closed,
+with swipe-left-to-close on the panel (chip rows excluded).
