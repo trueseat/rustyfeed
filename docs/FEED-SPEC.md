@@ -1,8 +1,17 @@
 # RustyFeed Ontology Specification — design proposal
 
-Status: **draft for owner review** (2026-12-21). No implementation yet
-beyond this document, the JSON Schema, the JSON-LD context and the
-examples in [`docs/spec/`](spec/).
+Status: **v1 implemented in rustyfeed 0.3.0** (2026-12-21, owner
+decision: implement autonomously, approval default
+auto+quarantine). Typed item model + stage-1 shape validation
+mirroring the JSON Schema, stage-2 publish gate (evidence,
+dedupe, expiry, quotas, provenance, sensitive-topic quarantine,
+labelling), guideline object (versioned, hashed; approval mode
+editable in Settings), MCP-shaped local IPC (`AgentService`
+bound service, JSON-RPC) + `.rf.json` file bundles, quarantine
+Review UI, why-shown on every row, audit log + pause kill
+switch. Not yet: Tier 1/2 signing (Tier 0 local unsigned only,
+labelled), HTTP transport, Bluesky/Mastodon/Nostr adapters,
+concept taxonomy UI. Original draft text below.
 
 ## 1. Idea
 

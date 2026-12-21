@@ -10,8 +10,11 @@ permission. This companion is the only rustyhome app that has it,
 and it uses the network solely to fetch the public RSS feeds the
 user configured — Wykop mikroblog/news/tags, Reddit subreddits,
 any RSS/Atom/JSON Feed — with no login, no accounts, no tracking,
-no ads, and no third-party
-code (plain Java, framework APIs only, no AndroidX).
+no ads. Since 0.3.0 it is built with **Rust + GPUI, like
+rustyhome** (vendored gpui-mobile stack, arm64-v8a only); Java
+remains only as a thin bridge (overlay window, HTTP, prefs,
+intents, agent IPC). Settings, cache and signing key carry over
+from the Java 0.2.x builds, so it updates in place.
 
 ## What it does
 
@@ -36,8 +39,23 @@ code (plain Java, framework APIs only, no AndroidX).
   refresh interval/manual, per-source toggles.
 - Panel list: title / source / time / summary, tap opens the
   browser, refresh button, empty/error/offline states, dark
-  readable theme, text-only rows (no images fetched at all, so
-  old devices stay fast).
+  readable theme, virtualized rows so old devices stay fast.
+- **Agent-built feed (ontology spec v1, [docs/FEED-SPEC.md](docs/FEED-SPEC.md))**:
+  an agent publishes typed items (`rf:Post`, `rf:Digest`,
+  `rf:Claim`, …) under a versioned guideline object, via the
+  MCP-shaped local agent service
+  (`dev.rustyhome.feed.action.AGENT_SERVICE`, JSON-RPC:
+  `feed.validate_item/publish_item/update_item/retract_item/
+  search_existing/publish_skeleton`, `resources/read`,
+  `prompts/get`) or an `.rf.json` file bundle (Settings import
+  or share-as-text). Every item passes the deterministic
+  publish gate — schema validation, evidence/citation rules,
+  dedupe, expiry, quotas, provenance — with approval default
+  **auto+quarantine**: clean items publish labelled
+  (single-source, stale, AI-generated/unsigned…), sensitive or
+  low-evidence items wait in the panel's Review queue for
+  approve/reject. Every row has a **Why shown** record. Kill
+  switch, approval mode and audit log live in Settings.
 
 Refresh happens only when the panel opens, the app resumes, or
 the user taps Refresh. Nothing polls in the background.
@@ -45,38 +63,33 @@ the user taps Refresh. Nothing polls in the background.
 ## Build
 
 ```
-cd android
-./gradlew assembleDebug
+cargo test -p rustyfeed-core          # host tests: parser, ranking, ontology gate
+cargo ndk -t arm64-v8a --platform 26 -o android/app/src/main/jniLibs \
+  build --release --locked -p rustyfeed
+cd android && ./gradlew assembleDebug
 ```
 
-Requires JDK 21 and Android SDK platform 35 / build-tools 35.
-minSdk 26 (matches rustyhome), targetSdk 35.
-
-Host tests for the pure-Java feed core (parser, sources, merge):
-
-```
-javac -d /tmp/rh-feed-test \
-  android/app/src/main/java/dev/rustyhome/feed/FeedItem.java \
-  android/app/src/main/java/dev/rustyhome/feed/FeedSource.java \
-  android/app/src/main/java/dev/rustyhome/feed/FeedParser.java \
-  android/app/src/main/java/dev/rustyhome/feed/JsonMini.java \
-  android/app/src/main/java/dev/rustyhome/feed/FeedRanker.java \
-  android/app/src/main/java/dev/rustyhome/feed/Opml.java \
-  android/app/src/main/java/dev/rustyhome/feed/WykopApi.java \
-  android/tools/FeedParserTest.java
-java -cp /tmp/rh-feed-test dev.rustyhome.feed.FeedParserTest
-```
+Requires JDK 21, Android SDK platform 35 / build-tools 35, NDK
+r27, Rust stable with the `aarch64-linux-android` target and
+cargo-ndk. minSdk 26 (matches rustyhome), targetSdk 35,
+arm64-v8a only (GPUI native library, same as rustyhome).
 
 Release signing uses its own key via `FEED_*` environment
 variables; see [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Status
 
-0.2.0: generalized ready product (see above), host-tested.
-Mikroblog needs the user's own Wykop API credentials in
-Settings; news/Reddit/custom feeds work keyless. Device
-verification of panel + API on real hardware is the remaining
-gate. Known limits: [docs/FEED.md](docs/FEED.md).
-## Feed specification (draft)
+0.3.0: Rust+GPUI port (was plain Java through 0.2.1) +
+ontology feed spec v1 (agent publish gate, guideline,
+quarantine review, why-shown). Mikroblog needs the user's own
+Wykop API credentials in Settings; news/Reddit/custom feeds
+work keyless. Host-tested; GPUI surface in the overlay window,
+settings IME and agent IPC still need a real-device check.
+Known limits: [docs/FEED.md](docs/FEED.md).
 
-Ontology-based specification for an agent-built feed under a guideline: [docs/FEED-SPEC.md](docs/FEED-SPEC.md), with JSON Schema, JSON-LD context and examples in [docs/spec/](docs/spec/).
+## Feed specification
+
+Ontology-based specification for an agent-built feed under a
+guideline: [docs/FEED-SPEC.md](docs/FEED-SPEC.md), with JSON
+Schema, JSON-LD context and examples in
+[docs/spec/](docs/spec/).

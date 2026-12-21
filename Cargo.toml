@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rustyfeed",
+    "crates/rustyfeed-core",
+    "vendor/gpui-mobile",
+]
+
+[workspace.dependencies]
+gpui = { version = "=0.3.0", default-features = false }
+log = "0.4"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+panic = "abort"
+codegen-units = 1
+strip = true

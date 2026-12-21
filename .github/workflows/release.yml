@@ -1,8 +1,9 @@
 name: Release
 
 # Tag v<versionName> (literal in android/app/build.gradle.kts) or
-# dispatch with an existing tag. Builds the signed universal APK
-# (pure Java, no native code), verifies it is signed and declares
+# dispatch with an existing tag. Builds the signed arm64-v8a APK
+# (Rust+GPUI since 0.3.0, like rustyhome), verifies it is signed
+# and declares
 # exactly the INTERNET permission, generates SHA256SUMS.txt and
 # uploads both to the GitHub release. See docs/RELEASE.md.
 #
@@ -61,8 +62,8 @@ jobs:
               sys.exit(1)
           print("manifest permission allow-list ok:", sorted(declared))
           PYEOF
-          if grep -rniE 'analytics|telemetry|crashlytics|sentry|firebase|admob|play-services' \
-              android/app/src/main/java android/app/build.gradle.kts; then
+          if grep -rniE --exclude='*.md' 'analytics|telemetry|crashlytics|sentry|firebase|admob|play-services' \
+              android/app/src/main/java android/app/build.gradle.kts crates vendor; then
             echo "FAIL: tracking/ads marker found"
             exit 1
           fi
@@ -74,27 +75,41 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Host tests (pure-Java feed core)
-        run: |
-          set -e
-          javac -d /tmp/rh-feed-test \
-            android/app/src/main/java/dev/rustyhome/feed/FeedItem.java \
-            android/app/src/main/java/dev/rustyhome/feed/FeedSource.java \
-            android/app/src/main/java/dev/rustyhome/feed/FeedParser.java \
-            android/app/src/main/java/dev/rustyhome/feed/JsonMini.java \
-            android/app/src/main/java/dev/rustyhome/feed/FeedRanker.java \
-            android/app/src/main/java/dev/rustyhome/feed/Opml.java \
-            android/app/src/main/java/dev/rustyhome/feed/WykopApi.java \
-            android/tools/FeedParserTest.java
-          java -cp /tmp/rh-feed-test dev.rustyhome.feed.FeedParserTest
+
+      - name: Set up Rust (stable, aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Host tests (Rust feed core + ontology gate)
+        run: cargo test -p rustyfeed-core --locked
+
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
 
-      - name: Install SDK packages (platform 35, build-tools)
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Install SDK packages (platform 35, build-tools, NDK r27)
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: Build Rust cdylib (arm64-v8a, release)
+        run: |
+          cargo ndk -t arm64-v8a --platform 26 \
+            -o android/app/src/main/jniLibs \
+            build --release --locked -p rustyfeed
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/
 
       - name: Decode signing keystore from secrets
         env:
@@ -147,7 +162,7 @@ jobs:
           set -e
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "rustyfeed $VERSION" \
-              --notes "Signed universal APK (rustyhome Feed companion). Verify SHA256SUMS.txt. INTERNET permission only, used solely for the configured public RSS feeds; no tracking, no ads."
+              --notes "Signed arm64-v8a APK (rustyhome Feed companion, Rust+GPUI). Verify SHA256SUMS.txt. INTERNET permission only, used solely for the configured public feeds; no tracking, no ads."
           fi
           gh release upload "$TAG" \
             "dist/rustyfeed-${VERSION}.apk" dist/SHA256SUMS.txt \

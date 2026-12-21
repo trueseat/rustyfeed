@@ -5,7 +5,10 @@
   never gets it. Exactly one permission is declared, enforced by
   the CI privacy gate in .github/workflows/android.yml. No
   accounts, no tracking, no ads; the network is used solely to
-  fetch the public Reddit/Wykop RSS feeds the user configured.
+  fetch the public Reddit/Wykop/RSS feeds the user configured.
+  Since 0.3.0 the UI/engine are Rust+GPUI (like rustyhome),
+  arm64-v8a only; Java is a thin bridge (HTTP, prefs, intents,
+  overlay window, agent IPC).
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -20,6 +23,16 @@
         </intent>
     </queries>
 
+    <uses-feature
+        android:name="android.hardware.vulkan.level"
+        android:required="false"
+        android:version="0" />
+    <uses-feature
+        android:name="android.hardware.vulkan.version"
+        android:required="false"
+        android:version="0x00401000" />
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+
     <application
         android:allowBackup="false"
         android:hardwareAccelerated="true"
@@ -32,18 +45,52 @@
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density"
             android:exported="true"
-            android:label="rustyhome Feed">
+            android:label="rustyhome Feed"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="rustyfeed" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Agent .rf.json bundle shared as text. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
 
         <activity
             android:name=".SettingsActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density"
             android:exported="false"
-            android:label="rustyhome Feed settings" />
+            android:label="rustyhome Feed settings"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="rustyfeed" />
+        </activity>
+
+        <!--
+          MCP-shaped agent interface (ontology spec v1): exported
+          bound service, Messenger JSON-RPC, caller identity from
+          Binder uid, publish gate in Rust. No permission needed:
+          capability is the in-app agent-publishing toggle, pause
+          switch, quarantine and audit log.
+        -->
+        <service
+            android:name=".AgentService"
+            android:exported="true"
+            android:label="rustyhome Feed agent">
+            <intent-filter>
+                <action android:name="dev.rustyhome.feed.action.AGENT_SERVICE" />
+            </intent-filter>
+        </service>
 
         <!--
           -1 panel provider. Exported because the launcher is a

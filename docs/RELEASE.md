@@ -33,13 +33,23 @@ Key custody: the keystore exists only where the owner keeps it
 (password manager backup) and as the write-only CI secret.
 Losing it ends in-place updates for `dev.rustyhome.feed`.
 
+## 0.3.0 notes (Rust+GPUI)
+
+Since 0.3.0 the APK contains the Rust/GPUI native library
+(arm64-v8a only, ~14 MB like rustyhome; the Java builds were
+~0.7 MB universal). Same package and same signing key, so it
+updates in place over 0.2.x on arm64 devices; settings
+(SharedPreferences files/keys) and the feed cache format are
+unchanged. CI builds the cdylib with cargo-ndk (NDK r27)
+before Gradle; host tests are `cargo test -p rustyfeed-core`.
+
 ## Cutting a release
 
 1. Bump `versionName`/`versionCode`, commit, push.
 2. Tag `v<versionName>` and push the tag (or dispatch the
    Release workflow with an existing tag).
 3. The workflow re-runs the privacy gates and host tests, builds
-   the signed universal APK (pure Java, no native code), verifies
+   the signed arm64-v8a APK (Rust+GPUI cdylib via cargo-ndk), verifies
    it declares exactly `android.permission.INTERNET` and is
    signed, and publishes `rustyfeed-<version>.apk` +
    `SHA256SUMS.txt` to the GitHub release.

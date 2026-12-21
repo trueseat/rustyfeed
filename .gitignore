@@ -5,3 +5,5 @@
 *.aab
 *.jks
 *.keystore
+/target
+/android/app/src/main/jniLibs/

@@ -1,0 +1,450 @@
+//! Java <-> Rust bridge. Java is thin by design (like rustyhome's
+//! bridges): overlay service + window, SurfaceView hosting,
+//! HttpURLConnection, SharedPreferences dump/apply, intents, SAF.
+//! Everything else is Rust/GPUI.
+//!
+//! Wire formats (all strings, no parcelables):
+//! - prefs dump: see rustyfeed_core::settings.
+//! - http result: `code \n etag \n lastModified \n base64(body)`,
+//!   or `ERR \n message`.
+//! - events Java -> Rust: one string per event, first line is the
+//!   kind (`panel_open`, `activity_resume`, `opml_import\n<text>`,
+//!   `opml_error\n<msg>`, `back`, `mode <n>`).
+
+#![cfg(target_os = "android")]
+
+use crate::engine::{Engine, HttpClient, HttpResponse, MAX_BODY_BYTES};
+use jni::objects::{JClass, JObject, JString, JValue};
+use jni::sys::{jboolean, jint, jobject};
+use jni::{Env, JavaVM};
+use rustyfeed_core::settings::Settings;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+
+static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
+static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
+/// Raw global-ref jobject for FeedBridge class (leaked global
+/// ref, process lifetime), as usize for Sync.
+static BRIDGE_CLASS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+/// 0 = overlay panel, 1 = main activity, 2 = settings activity.
+static MODE: Mutex<i32> = Mutex::new(1);
+
+pub fn engine() -> Option<Arc<Engine>> {
+    ENGINE.get().cloned()
+}
+
+pub fn mode() -> i32 {
+    *MODE.lock().unwrap()
+}
+
+pub fn poll_events() -> Vec<String> {
+    EVENTS.lock().unwrap().drain(..).collect()
+}
+
+fn queue_event(event: String) {
+    EVENTS.lock().unwrap().push(event);
+}
+
+fn get_string(env: &mut Env, obj: &JObject) -> String {
+    if obj.is_null() {
+        return String::new();
+    }
+    let jstr = unsafe { JString::from_raw(env, obj.as_raw()) };
+    jstr.to_string()
+}
+
+fn with_bridge_env<T>(f: impl FnOnce(&mut Env, &JClass) -> Result<T, String>) -> Result<T, String> {
+    let vm = JAVA_VM.get().ok_or("JavaVM not captured yet")?;
+    let class_raw = BRIDGE_CLASS.load(std::sync::atomic::Ordering::SeqCst);
+    if class_raw == 0 {
+        return Err("bridge class not captured yet".into());
+    }
+    let mut result: Option<Result<T, String>> = None;
+    vm.attach_current_thread(|env: &mut Env| -> Result<(), jni::errors::Error> {
+        let class = unsafe { JClass::from_raw(env, class_raw as jobject) };
+        let r = f(env, &class);
+        if r.is_err() {
+            env.exception_clear();
+        }
+        result = Some(r);
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
+    result.unwrap()
+}
+
+fn call_static_string(
+    method: &'static jni::strings::JNIStr,
+    sig: jni::signature::MethodSignature<'static, 'static>,
+    args: &[&str],
+) -> Result<String, String> {
+    with_bridge_env(|env, class| {
+        let jargs: Vec<JString> = args
+            .iter()
+            .map(|a| env.new_string(a).map_err(|e| e.to_string()))
+            .collect::<Result<_, _>>()?;
+        let values: Vec<JValue> = jargs.iter().map(|a| JValue::Object(a)).collect();
+        let result = env
+            .call_static_method(class, method, &sig, &values)
+            .and_then(|v| v.l())
+            .map_err(|e| e.to_string())?;
+        Ok(get_string(env, &result))
+    })
+}
+
+pub fn apply_prefs(dump: &str) {
+    let _ = call_static_string(
+        jni::jni_str!("applyPrefs"),
+        jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+        &[dump],
+    );
+}
+
+pub fn open_url(url: &str) -> bool {
+    call_static_string(
+        jni::jni_str!("openUrl"),
+        jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+        &[url],
+    )
+    .map(|s| s == "ok")
+    .unwrap_or(false)
+}
+
+pub fn open_settings() {
+    let _ = call_static_string(
+        jni::jni_str!("openSettings"),
+        jni::jni_sig!("()Ljava/lang/String;"),
+        &[],
+    );
+}
+
+pub fn close_panel_or_finish() {
+    let _ = call_static_string(
+        jni::jni_str!("closePanelOrFinish"),
+        jni::jni_sig!("()Ljava/lang/String;"),
+        &[],
+    );
+}
+
+pub fn import_opml() {
+    let _ = call_static_string(
+        jni::jni_str!("importOpml"),
+        jni::jni_sig!("()Ljava/lang/String;"),
+        &[],
+    );
+}
+
+pub fn import_bundle() {
+    let _ = call_static_string(
+        jni::jni_str!("importBundle"),
+        jni::jni_sig!("()Ljava/lang/String;"),
+        &[],
+    );
+}
+
+pub fn export_opml(content: &str) {
+    let _ = call_static_string(
+        jni::jni_str!("exportOpml"),
+        jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+        &[content],
+    );
+}
+
+/// Downscaled PNG bytes for an image URL, or empty on failure.
+pub fn fetch_image_png(url: &str) -> Vec<u8> {
+    let encoded = call_static_string(
+        jni::jni_str!("fetchImagePng"),
+        jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+        &[url],
+    )
+    .unwrap_or_default();
+    b64_decode(&encoded)
+}
+
+pub fn show_keyboard() {
+    gpui_mobile::show_keyboard();
+}
+
+pub fn hide_keyboard() {
+    gpui_mobile::hide_keyboard();
+}
+
+struct JavaHttp;
+
+impl HttpClient for JavaHttp {
+    fn request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+    ) -> Result<HttpResponse, String> {
+        let header_text = headers
+            .iter()
+            .map(|(k, v)| format!("{k}\t{v}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let body_text = body.map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+        let raw = call_static_string(
+            jni::jni_str!("http"),
+            jni::jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+            &[method, url, &header_text, &body_text],
+        )?;
+        let mut lines = raw.splitn(4, '\n');
+        let first = lines.next().unwrap_or("");
+        if first == "ERR" {
+            return Err(lines.next().unwrap_or("network error").to_string());
+        }
+        let code: i32 = first.trim().parse().map_err(|_| "bad http bridge reply".to_string())?;
+        let etag = lines.next().unwrap_or("").to_string();
+        let last_modified = lines.next().unwrap_or("").to_string();
+        let body = b64_decode(lines.next().unwrap_or(""));
+        if body.len() > MAX_BODY_BYTES && (200..300).contains(&code) {
+            return Err("feed larger than 2 MB, refusing".into());
+        }
+        Ok(HttpResponse {
+            code,
+            etag: if etag.is_empty() { None } else { Some(etag) },
+            last_modified: if last_modified.is_empty() { None } else { Some(last_modified) },
+            body,
+        })
+    }
+}
+
+fn b64_decode(s: &str) -> Vec<u8> {
+    fn val(c: u8) -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = s.bytes().filter(|b| val(*b).is_some()).collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut acc: u32 = 0;
+        for (i, b) in chunk.iter().enumerate() {
+            acc |= (val(*b).unwrap_or(0) as u32) << (18 - 6 * i);
+        }
+        out.push((acc >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((acc >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(acc as u8);
+        }
+    }
+    out
+}
+
+// ---- JNI entry points (dev.rustyhome.feed.FeedBridge) ----
+
+/// Called once from Java (service or activity, whichever starts
+/// first): captures VM + bridge class, builds the engine from
+/// the prefs dump, starts the GPUI render thread.
+#[no_mangle]
+pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeInit(
+    mut env: Env,
+    class: JClass,
+    files_dir: JString,
+    prefs_dump: JString,
+    tz_offset_minutes: jint,
+) {
+    if let Ok(vm) = env.get_java_vm() {
+        let _ = JAVA_VM.set(vm);
+    }
+    if let Ok(global) = env.new_global_ref(&class) {
+        // Leak the global ref: process lifetime, like the VM.
+        let raw = AsRef::<JObject>::as_ref(&global).as_raw() as usize;
+        std::mem::forget(global);
+        BRIDGE_CLASS.store(raw, std::sync::atomic::Ordering::SeqCst);
+    }
+    if ENGINE.get().is_some() {
+        return;
+    }
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("rustyfeed"),
+    );
+    gpui_mobile::android::jni::install_panic_hook();
+    let files_dir = get_string(&mut env, &files_dir);
+    let prefs_dump = get_string(&mut env, &prefs_dump);
+    let settings = Settings::from_dump(&prefs_dump);
+    crate::agent::init(
+        &PathBuf::from(&files_dir),
+        tz_offset_minutes,
+        settings.wykop_tags(),
+    );
+    let engine = Engine::new(
+        PathBuf::from(files_dir),
+        Arc::new(JavaHttp),
+        tz_offset_minutes,
+        settings,
+    );
+    *engine.on_settings_changed.lock().unwrap() = Some(Box::new(|settings: &Settings| {
+        apply_prefs(&settings.to_dump());
+    }));
+    let _ = ENGINE.set(engine);
+    crate::start_gpui();
+    log::info!("rustyfeed nativeInit done");
+}
+
+/// Register the current Activity with gpui-mobile (IME + a11y).
+#[no_mangle]
+pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeSetHostActivity(
+    mut env: Env,
+    _class: JClass,
+    activity: JObject,
+) {
+    if let Err(e) = gpui_mobile::android::jni::set_host_activity(&mut env, &activity) {
+        log::warn!("set_host_activity failed: {e}");
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeSurfaceCreated(
+    env: Env,
+    _class: JClass,
+    surface: JObject,
+    scale: f32,
+    mode_arg: jint,
+) {
+    *MODE.lock().unwrap() = mode_arg;
+    queue_event(format!("mode {mode_arg}"));
+    let window = unsafe {
+        ndk::native_window::NativeWindow::from_surface(
+            env.get_raw() as *mut std::ffi::c_void as *mut _,
+            surface.as_raw() as *mut std::ffi::c_void as *mut _,
+        )
+    };
+    match window {
+        Some(window) => {
+            gpui_mobile::android::host::surface_created(window, scale);
+            gpui_mobile::android::host::resumed();
+        }
+        None => log::error!("ANativeWindow_fromSurface returned null"),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeSurfaceDestroyed(
+    _env: Env,
+    _class: JClass,
+    _mode_arg: jint,
+) {
+    gpui_mobile::android::host::surface_destroyed();
+}
+
+#[no_mangle]
+pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeMotion(
+    mut env: Env,
+    _class: JClass,
+    action: jint,
+    action_index: jint,
+    ids: JObject,
+    xs: JObject,
+    ys: JObject,
+) {
+    let read_ints = |env: &mut Env, obj: &JObject| -> Vec<i32> {
+        let arr = unsafe { jni::objects::JIntArray::from_raw(env, obj.as_raw()) };
+        let len = env.get_array_length(&arr).unwrap_or(0);
+        let mut buf = vec![0i32; len.max(0) as usize];
+        if env.get_int_array_region(&arr, 0, &mut buf).is_err() {
+            env.exception_clear();
+            return Vec::new();
+        }
+        buf
+    };
+    let read_floats = |env: &mut Env, obj: &JObject| -> Vec<f32> {
+        let arr = unsafe { jni::objects::JFloatArray::from_raw(env, obj.as_raw()) };
+        let len = env.get_array_length(&arr).unwrap_or(0);
+        let mut buf = vec![0f32; len.max(0) as usize];
+        if env.get_float_array_region(&arr, 0, &mut buf).is_err() {
+            env.exception_clear();
+            return Vec::new();
+        }
+        buf
+    };
+    let ids = read_ints(&mut env, &ids);
+    let xs = read_floats(&mut env, &xs);
+    let ys = read_floats(&mut env, &ys);
+    let pointers: Vec<gpui_mobile::android::host::Pointer> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| gpui_mobile::android::host::Pointer {
+            id: *id,
+            x: xs.get(i).copied().unwrap_or(0.0),
+            y: ys.get(i).copied().unwrap_or(0.0),
+        })
+        .collect();
+    gpui_mobile::android::host::motion_event(
+        action as u32,
+        action_index.max(0) as usize,
+        &pointers,
+    );
+}
+
+#[no_mangle]
+pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeKey(
+    _env: Env,
+    _class: JClass,
+    key_code: jint,
+    action: jint,
+    meta_state: jint,
+) {
+    gpui_mobile::android::host::key(key_code, action, meta_state);
+}
+
+#[no_mangle]
+pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeEvent(
+    mut env: Env,
+    _class: JClass,
+    event: JString,
+) {
+    queue_event(get_string(&mut env, &event));
+}
+
+#[no_mangle]
+pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeHasContent(
+    _env: Env,
+    _class: JClass,
+) -> jboolean {
+    match engine() {
+        Some(engine) => engine.settings().has_any_source(),
+        None => true,
+    }
+}
+
+/// MCP-shaped agent dispatch (AgentService IPC); caller is
+/// Binder-verified in Java.
+#[no_mangle]
+pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeAgentCall(
+    mut env: Env,
+    _class: JClass,
+    request_json: JString,
+    caller: JString,
+) -> jni::sys::jstring {
+    let request = get_string(&mut env, &request_json);
+    let caller = get_string(&mut env, &caller);
+    let response = match engine() {
+        Some(engine) => crate::agent::dispatch(&engine, &request, &caller),
+        None => "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"engine not initialised\"}}".into(),
+    };
+    match env.new_string(&response) {
+        Ok(s) => s.into_raw(),
+        Err(_) => {
+            env.exception_clear();
+            std::ptr::null_mut()
+        }
+    }
+}
+
+// Keep jobject import used on all cfgs of this module.
+#[allow(dead_code)]
+fn _unused(_: jobject) {}

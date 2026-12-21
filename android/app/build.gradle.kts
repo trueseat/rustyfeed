@@ -14,8 +14,12 @@ android {
         // Literal version info (F-Droid checkupdates reads these,
         // never runs Gradle). Scheme mirrors rustyhome:
         // versionCode = major*10000 + minor*100 + patch.
-        versionCode = 201
-        versionName = "0.2.1"
+        versionCode = 300
+        versionName = "0.3.0"
+        // Rust/GPUI native library, same ABI as rustyhome.
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     // Release signing from environment only (CI secrets); the
@@ -66,13 +70,28 @@ android {
         includeInBundle = false
     }
 
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDirs("src/main/jniLibs")
+            // Cherry-picked vendored Java (GpuiInputActivity only).
+            java.srcDir(file("../../vendor/gpui-mobile/src/android/java"))
+        }
+    }
+
+    packaging {
+        jniLibs {
+            keepDebugSymbols += listOf("*/arm64-v8a/librustyfeed.so")
+        }
+    }
+
     lint {
         abortOnError = false
         checkReleaseBuilds = false
     }
 }
 
-// No dependencies: framework APIs only. No AndroidX, no network
-// stack beyond HttpURLConnection, nothing that could phone home.
+// No Java dependencies: framework APIs only. No AndroidX, no
+// network stack beyond HttpURLConnection, nothing that could
+// phone home. Rust dependencies are pinned in Cargo.lock.
 dependencies {
 }

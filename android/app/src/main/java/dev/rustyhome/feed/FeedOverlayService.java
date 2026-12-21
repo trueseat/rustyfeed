@@ -17,6 +17,9 @@ import android.os.Looper;
 import android.os.RemoteException;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
 
@@ -41,6 +44,11 @@ import com.google.android.libraries.launcherclient.ILauncherOverlayCallback;
  * "feed does not scroll" bug), translated
  * in from the left edge as onScroll progress goes 0 -&gt; 1.
  *
+ * The panel content is a SurfaceView rendered by GPUI/Rust
+ * (0.3.0 port; before that a Java view tree). The surface is
+ * handed to the GPUI host render thread on creation and taken
+ * back on destruction, exactly like the companion's activities.
+ *
  * All view work happens on the main thread; binder entry points
  * only check the caller and post. Progress is reported back through
  * ILauncherOverlayCallback on every change, with a status event
@@ -49,8 +57,22 @@ import com.google.android.libraries.launcherclient.ILauncherOverlayCallback;
  * The panel is a left-edge panel (LTR assumption); RTL mirroring
  * is a known limitation, see docs/FEED.md.
  */
-public final class FeedOverlayService extends Service
-        implements FeedPanelView.Host {
+public final class FeedOverlayService extends Service {
+
+    private static FeedOverlayService instance;
+
+    /** Rust (swipe-left close) asks the panel to snap closed. */
+    static boolean requestClose() {
+        FeedOverlayService service = instance;
+        if (service == null || !service.attached || service.progress <= 0f) {
+            return false;
+        }
+        service.mainHandler.post(() -> {
+            service.scrolling = false;
+            service.snapTo(0f);
+        });
+        return true;
+    }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -60,7 +82,7 @@ public final class FeedOverlayService extends Service
 
     // Main-thread state.
     private WindowManager windowManager;
-    private FeedPanelView panelView;
+    private SurfaceView panelView;
     private WindowManager.LayoutParams panelParams;
     private IBinder windowToken;
     private ILauncherOverlayCallback callback;
@@ -73,8 +95,10 @@ public final class FeedOverlayService extends Service
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
-        hasContent = FeedSettings.load(this).hasAnySource();
+        FeedBridge.init(this);
+        hasContent = FeedBridge.nativeHasContent();
     }
 
     @Override
@@ -117,20 +141,8 @@ public final class FeedOverlayService extends Service
     @Override
     public void onDestroy() {
         detachPanel();
+        if (instance == this) instance = null;
         super.onDestroy();
-    }
-
-    @Override
-    public void onCloseRequest() {
-        scrolling = false;
-        snapTo(0f);
-    }
-
-    @Override
-    public void onOpenSettings() {
-        Intent intent = new Intent(this, SettingsActivity.class);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(intent);
     }
 
     // ---- panel window ------------------------------------------------
@@ -147,7 +159,7 @@ public final class FeedOverlayService extends Service
         detachPanel();
         windowToken = token;
 
-        if (panelView == null) panelView = new FeedPanelView(this, this);
+        if (panelView == null) panelView = createPanelView();
         int width = displayWidthPx();
         panelParams = new WindowManager.LayoutParams(
                 width,
@@ -170,6 +182,31 @@ public final class FeedOverlayService extends Service
             attached = false;
             windowToken = null;
         }
+    }
+
+    private SurfaceView createPanelView() {
+        SurfaceView view = new SurfaceView(this);
+        view.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder holder) {
+                FeedBridge.surfaceCreated(holder.getSurface(),
+                        getResources().getDisplayMetrics().density,
+                        FeedBridge.MODE_PANEL);
+            }
+            @Override public void surfaceChanged(SurfaceHolder holder, int format,
+                    int width, int height) {
+                FeedBridge.surfaceCreated(holder.getSurface(),
+                        getResources().getDisplayMetrics().density,
+                        FeedBridge.MODE_PANEL);
+            }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                FeedBridge.surfaceDestroyed(FeedBridge.MODE_PANEL);
+            }
+        });
+        view.setOnTouchListener((v, event) -> {
+            FeedBridge.motion(event);
+            return true;
+        });
+        return view;
     }
 
     private void detachPanel() {
@@ -282,7 +319,7 @@ public final class FeedOverlayService extends Service
             public void onAnimationEnd(Animator animation) {
                 applyProgress(target);
                 if (target >= 1f) {
-                    FeedEngine.get(FeedOverlayService.this).refresh(false);
+                    FeedBridge.nativeEvent("panel_open");
                 }
             }
         });
@@ -470,7 +507,7 @@ public final class FeedOverlayService extends Service
                 public void run() {
                     if (panelView != null) panelView.invalidate();
                     if (progress > 0) {
-                        FeedEngine.get(FeedOverlayService.this).refresh(false);
+                        FeedBridge.nativeEvent("panel_open");
                     }
                 }
             });
@@ -493,8 +530,8 @@ public final class FeedOverlayService extends Service
 
         @Override
         public boolean hasOverlayContent() {
-            hasContent = FeedSettings.load(FeedOverlayService.this)
-                    .hasAnySource();
+            FeedBridge.init(FeedOverlayService.this);
+            hasContent = FeedBridge.nativeHasContent();
             return hasContent;
         }
 
@@ -521,12 +558,12 @@ public final class FeedOverlayService extends Service
     }
 
     private void resumePanel() {
-        hasContent = FeedSettings.load(this).hasAnySource();
+        hasContent = FeedBridge.nativeHasContent();
         if (attached && panelView != null) {
             panelView.setVisibility(progress > 0 ? View.VISIBLE : View.GONE);
         }
         if (progress > 0) {
-            FeedEngine.get(this).refresh(false);
+            FeedBridge.nativeEvent("panel_open");
         }
     }
 }

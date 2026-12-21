@@ -93,8 +93,8 @@ Notes from verification on 2026-12-20:
   requests. Refresh triggers: panel reaches fully open, app
   resume, Settings save, Refresh button (bypasses TTL, not the
   rate floor). No background polling, alarms or workers.
-- Parser: purpose-written XML pull tokenizer (pure Java, shared
-  with the host test; XXE-safe by construction — DTDs skipped,
+- Parser: purpose-written XML pull tokenizer (Rust since 0.3.0,
+  host-tested in rustyfeed-core; XXE-safe by construction — DTDs skipped,
   only predefined + numeric entities expanded). Handles RSS 2.0
   and Atom, CDATA, RFC 822 and ISO 8601 dates. A document with
   no feed/channel element (e.g. an HTML error page) is an error,
@@ -107,8 +107,8 @@ Notes from verification on 2026-12-20:
 
 Exactly one permission: `INTERNET`, in this companion only. The
 launcher app declares no `INTERNET` and this repo must never be
-merged into it. No accounts, no tracking, no ads, no third-party
-dependencies. Feed XML and settings stay on-device
+merged into it. No accounts, no tracking, no ads, Rust dependencies pinned in Cargo.lock,
+no Java dependencies. Feed XML and settings stay on-device
 (`allowBackup=false`). Tapping an item opens the link in the
 user's browser. CI enforces the permission allow-list and greps
 for tracking/ads markers.
@@ -155,3 +155,29 @@ so it rendered (through the transparent home screen) but input
 went to the launcher window on top of it. The panel is now a
 `TYPE_APPLICATION` window, untouchable only while fully closed,
 with swipe-left-to-close on the panel (chip rows excluded).
+
+## 0.3.0: Rust+GPUI port + ontology feed spec v1
+
+- UI/engine rewritten in Rust+GPUI reusing rustyhome's vendored
+  gpui-mobile stack. The panel is a SurfaceView inside the same
+  `TYPE_APPLICATION` overlay window (scroll fix preserved);
+  gpui-mobile's host-driven render thread takes the surface
+  from the overlay window or the companion activities
+  interchangeably. Java is a thin bridge: overlay protocol,
+  HttpURLConnection (system TLS), SharedPreferences dump/apply
+  (same files/keys as 0.2.x — settings, Wykop credentials,
+  read/saved survive the update), intents, SAF, image decode.
+- Cache files/meta format unchanged; feed behaviour (sources,
+  ranking, chips, quotas, errors) ported faithfully and
+  host-tested. arm64-v8a only; APK ~14 MB.
+- Ontology spec v1 implemented (docs/FEED-SPEC.md): typed
+  items, guideline object, publish gate (schema + semantic:
+  evidence, dedupe, expiry, quotas, provenance), approval
+  auto+quarantine by default, quarantine Review UI, why-shown,
+  MCP-shaped agent IPC (`AgentService`) + `.rf.json` bundles,
+  audit log, pause kill switch. Agent store persists in
+  `filesDir/agent-feed.json`. Tier 0 local unsigned only
+  (labelled); no HTTP transport, no Bluesky/Mastodon/Nostr yet.
+- Not device-verified yet: GPUI surface in the overlay window
+  (scroll/chips/swipe-close), settings IME, surface swap
+  panel<->settings, agent IPC from another app.

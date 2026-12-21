@@ -1,0 +1,25 @@
+[package]
+name = "rustyfeed"
+version = "0.3.0"
+edition = "2021"
+publish = false
+description = "rustyfeed: GPUI -1 feed panel companion for rustyhome"
+
+[lib]
+name = "rustyfeed"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rustyfeed-core = { path = "../rustyfeed-core" }
+gpui.workspace = true
+log.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+sha2 = "0.10"
+smallvec = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Vendored gpui-mobile, same stack as rustyhome (see vendor/gpui-mobile/VENDOR.md).
+gpui-mobile = { path = "../../vendor/gpui-mobile" }
+jni = "0.22"
+ndk = { version = "0.9", features = ["nativewindow"] }
+android_logger = "0.15"
