@@ -13,6 +13,16 @@ switch. Not yet: Tier 1/2 signing (Tier 0 local unsigned only,
 labelled), HTTP transport, Bluesky/Mastodon/Nostr adapters,
 concept taxonomy UI. Original draft text below.
 
+Update 2026-12-21 (owner's clarified vision, §1, §15–§22):
+the specification/ontology is the source of the elements a UI
+renders; an agent builds and maintains a custom scrollable feed
+from them; the agent service comes later — for now this is an
+open specification others can implement, with an extendable
+component registry and rendering framework. §15–§22 are
+**design** (component registry, capability negotiation,
+conformance levels); rustyfeed 0.3.0 implements the strict v1
+core catalog only, as noted where behaviour differs.
+
 ## 1. Idea
 
 rustyfeed's −1 feed is built by an **agent working under a guideline**:
@@ -34,6 +44,31 @@ guideline is therefore three coupled layers, not only a prompt:
 
 The agent proposes; rustyfeed decides whether an item may publish.
 Prompt instructions improve compliance; only the gate constrains.
+
+**The wider idea (owner, 2026-12-21).** This specification is the
+contract between three parties:
+
+- the **agent**, which builds and *maintains* a custom feed for one
+  user — continuously pulling in the most important information for
+  that user, selecting, clustering, summarising, ranking, updating
+  and retracting, under a guideline;
+- the **ontology** (this document), which defines what elements
+  exist, what they mean, and what must travel with them
+  (provenance, evidence, labels, expiry, actions);
+- the **renderer**, which turns those elements into a scrollable UI
+  the user moves through. rustyfeed's −1 panel is the first
+  renderer, not the only possible one.
+
+The agent never sends HTML, layout or pixels. It sends typed,
+meaningful elements; any conforming renderer can present them.
+The service that runs the agent (on-device, home server, hosted)
+is deliberately **later**: what exists now is the open
+specification and ontology, published so other people can build
+agents, renderers or sources against it if they like it. That is
+why extensibility is a first-class requirement (§15, §22):
+new components must be addable without breaking existing agents,
+renderers or stored feeds, and the core must stay small enough
+that a third party can implement it on old hardware.
 
 ## 2. Prior art — what we borrow, what we reject
 
@@ -128,7 +163,14 @@ window); **ephemeral** = agent working state, never persisted to the
 `rf:Alert`, `rf:Digest` (agent-written multi-source summary),
 `rf:Recommendation`, `rf:Card` (generic catalog card: heading/text/
 key-value/progress/checklist — the rustyhome agent-card shape).
-Unknown type = invalid, not best-effort rendered.
+
+Unknown **core** type = invalid at the publish gate, not
+best-effort rendered. Extension components (`x-<vendor>:` types,
+§15) are the controlled exception: they are publishable only with
+a declared fallback rendering, and a renderer that does not know
+one degrades to that fallback — never to a blank, a crash, or
+silently dropped trust labels. rustyfeed 0.3.0 implements the
+strict core only; extension components are design (§15).
 
 ### 4.3 Item fields (core)
 
@@ -369,8 +411,9 @@ rotation must exist before remote publishing is enabled.
   may be added within a version; breaking change = new
   `schemaVersion`/type name (ATProto lexicon discipline).
 - Unknown extension fields (`_name`, JSON Feed rule) are preserved
-  and ignored, never executed; unknown item types/actions are
-  rejected.
+  and ignored, never executed; unknown core item types/actions are
+  rejected at the gate; extension components follow §15/§22
+  (declared fallback or reject).
 - Context is versioned and embedded (`docs/spec/context.jsonld`);
   remote `@context` is never fetched.
 - Size/depth/string/count limits on all imported data; plain text
@@ -383,13 +426,356 @@ rotation must exist before remote publishing is enabled.
 - [`docs/spec/feed-item.schema.json`](spec/feed-item.schema.json) —
   JSON Schema 2020-12 for `rf:Item` (stage-1 shape validation).
 - [`docs/spec/examples/`](spec/examples/) — mikroblog post, agent
-  digest with evidence, claim with assessment, guideline, skeleton.
+  digest with evidence, claim with assessment, guideline, skeleton,
+  component-registry entry, renderer capability advertisement,
+  extension component with fallback.
 - Validator sketch: stage 1 = any JSON Schema 2020-12 validator over
   the schema; stage 2 = the policy checks in §9 implemented natively
   (SHACL severities: violation=reject, warning=label/demote,
   info=lint). No SHACL/ODRL/RDF engine on device.
 
-## 15. Open decisions for Adam
+## 15. Component registry and rendering framework
+
+The ontology says what an element *means*; the **component
+registry** says how an element type is *presented and interacted
+with*, without fixing pixels. A component is the renderable form
+of an item type (or of a sub-element, e.g. an evidence block or a
+key-value row inside `rf:Card`). The registry is data, versioned
+and published with the spec, so agents and renderers that have
+never met can still agree.
+
+```
+agent ──typed elements + skeleton──▶ publish gate ──▶ feed store
+                                                          │
+renderer ◀──capabilities (§16)──── elements + fallback ───┘
+   │
+   └── typed actions (§18) ──▶ gate / local state / agent
+```
+
+### 15.1 Registry entry
+
+Every component, core or extension, is described by one registry
+entry:
+
+```jsonc
+{
+  "$type": "rf:ComponentDefinition",
+  "component": "rf:Poll",              // namespaced type name
+  "registry": "rustyfeed:catalog/v1",  // catalog id + version
+  "status": "stable",                  // experimental|stable|deprecated
+  "schema": "schema://feed-item/v1#rf:Poll",  // shape of the data
+  "slots": ["headline", "options", "closesAt", "evidence"],
+  "actions": ["vote", "openSource", "save", "dismiss", "whyShown"],
+  "fallback": {                        // mandatory, see §15.3
+    "component": "rf:Card",
+    "mapping": {"heading": "headline", "text": "abstract"}
+  },
+  "accessibility": {"role": "group", "labelFrom": "headline"},
+  "since": "1.0", "deprecatedIn": null, "replacedBy": null
+}
+```
+
+- `schema` — the data contract (JSON Schema fragment). Rendering
+  never invents fields the schema does not define.
+- `slots` — the named content regions a renderer must be able to
+  present (headline, body, media, evidence, footer…). Slot
+  *order and styling* are the renderer's; slot *presence and
+  meaning* are the spec's.
+- `actions` — the closed set of typed actions (§18) this
+  component may offer. An agent cannot attach an action the
+  registry entry does not declare.
+- `fallback` — how to degrade (§15.3). No fallback, no
+  publication: this is what makes extension safe.
+- `accessibility` — semantic role and label source, so every
+  renderer (including text-only and screen-reader-first ones)
+  presents the same meaning.
+
+### 15.2 Core catalog and extensions
+
+- **Core** components live in the `rf:` namespace and in a
+  versioned catalog (`rustyfeed:catalog/v1`, then `/v2`, …). The
+  v1 core is the §4.2 item catalog plus its sub-elements
+  (evidence block, concept chip, label set, why-shown panel).
+  Core changes follow §13/§22: additive within a version,
+  breaking change = new catalog version.
+- **Extension** components live in a vendor namespace:
+  `x-<vendor>:<Name>` (e.g. `x-acme:StockChart`). The vendor
+  prefix is claimed in the public registry (§22); names are
+  never reused with different meaning.
+- An extension definition must include: schema, slots, actions
+  (core actions only, or extension actions namespaced the same
+  way), fallback to a core component, accessibility role, and
+  at least one example element. Extension data travels inside
+  the element under its namespaced type; core fields
+  (provenance, labels, expiry, evidence) are still mandatory —
+  an extension cannot opt out of trust (§20).
+- Renderers may implement any subset of extensions. Agents may
+  emit extensions only when the target renderer advertises them
+  (§16) **or** the element carries its fallback inline, so an
+  older renderer still shows something truthful.
+
+### 15.3 Fallback rendering — degrade, never break
+
+Fallback is a ladder, applied by the renderer, in order:
+
+1. Native component (renderer knows the type).
+2. Declared fallback component with the registry `mapping`
+   (e.g. `x-acme:StockChart` → `rf:Card` with heading + summary
+   text + `openSource` action).
+3. Generic `rf:Card` built from core fields every element has:
+   headline, abstract/text, source, time, labels.
+4. Text line: headline + source + time, if even the card
+   cannot render (very old device, text-only client).
+
+Rules at every rung: trust labels, provenance affordance
+(`whyShown`) and expiry are preserved; actions shrink to the
+intersection the fallback supports; the element is never
+silently dropped because its type is unknown, and never
+rendered as raw JSON/HTML. The publish gate rejects extension
+elements whose fallback mapping references missing core fields.
+
+## 16. Capability negotiation
+
+Before an agent builds a feed for a renderer, the renderer
+advertises what it can present; the agent builds within that, or
+supplies fallbacks. Negotiation is declarative data, exchanged
+over the same transports as §11 (IPC resource, bundle header,
+HTTP), never inferred from a user-agent string.
+
+```jsonc
+{
+  "$type": "rf:RendererCapabilities",
+  "renderer": {"id": "rustyfeed-android", "version": "0.3.0"},
+  "schemaVersions": [1],
+  "catalogs": ["rustyfeed:catalog/v1"],
+  "components": ["rf:Post", "rf:Article", "rf:Digest", "rf:Card"],
+  "actions": ["openSource", "save", "dismiss", "muteTopic", "whyShown"],
+  "media": {"images": "optional-off", "video": "poster-only"},
+  "limits": {"maxElementsPerWindow": 100, "maxTextChars": 4000},
+  "accessibility": {"screenReader": true, "reducedMotion": true}
+}
+```
+
+- The agent answers with elements using only advertised
+  components/actions, or extension elements with inline
+  fallback (§15.2). Emitting an unadvertised component without
+  fallback is a gate-rejectable error, retryable with the
+  capability set attached.
+- Capabilities also bound cost: element/text/media limits let
+  old devices refuse work they cannot present, instead of
+  janking at scroll time.
+- Negotiation is per renderer *and* per user setting (images
+  off, reduced motion, larger text): the advertised set is the
+  intersection of what the software can do and what the user
+  allows.
+- A stored feed outlives any one renderer: elements keep their
+  full typed form in the store; capability filtering happens
+  at presentation/skeleton time, so upgrading a renderer
+  unlocks richer rendering of the same feed.
+
+## 17. Meaning vs presentation
+
+The ontology carries **semantics**; the renderer owns
+**presentation**. This split is what lets one agent-built feed
+render in a launcher panel, a desktop app, a watch glance or a
+screen reader without the agent knowing any of them.
+
+- The agent states what an element *is* and how much it
+  *matters*: type, concepts, evidence, ranking signals, and
+  bounded **emphasis hints** — `emphasis: low|normal|high`,
+  `density: compact|full`, `mediaRole: none|thumbnail|hero`.
+  Hints are advisory; a renderer may ignore them (small
+  screen, accessibility setting, user preference) without
+  violating the spec.
+- The agent never states pixels, colours, fonts, absolute
+  sizes, layout coordinates, animation, or HTML/CSS. There is
+  no field for them; the schema rejects them. This is a trust
+  boundary as much as a design choice: presentation control is
+  how feeds become dark-pattern surfaces.
+- The renderer owns layout, theme, typography, spacing,
+  motion, and platform idioms (chips vs tabs, swipe vs
+  buttons), subject to two spec constraints: trust labels and
+  why-shown must be present and reachable (§20), and slot
+  meaning must not be misrepresented (a claim's assessment is
+  never styled to look like the source author's words; agent
+  voice ≠ author voice, §3).
+- User presentation preferences (theme, density, images,
+  motion) always outrank agent hints.
+
+## 18. Actions as typed data
+
+Interaction is data, not callbacks or URLs the agent invents.
+Every action an element offers is a typed record with declared
+effect, so any renderer can implement it, the gate can police
+it, and the audit log can explain it.
+
+```jsonc
+{
+  "$type": "rf:ActionOffer",
+  "action": "muteTopic",
+  "target": {"item": "urn:rf:item:…", "concept": "rf:concept:…"},
+  "effect": "local-preference",   // see table
+  "confirmation": "none",          // none|confirm|strong-confirm
+  "reversible": true
+}
+```
+
+| Effect class | Meaning | Examples |
+| --- | --- | --- |
+| `navigate` | leave the feed to a declared destination | `openSource` |
+| `local-state` | change only this device's feed state | `save`, `dismiss`, `snooze` |
+| `local-preference` | change future ranking/selection | `muteSource`, `muteTopic`, `followTopic` |
+| `explain` | show provenance/why-shown/evidence | `whyShown` |
+| `report` | send a complaint to gate/operator | `report` |
+| `source-write` | act on the origin service, user's account | `vote`, `rsvp` |
+| `agent-request` | ask the agent for more (bounded) | `moreLikeThis`, `summariseThread` |
+
+Rules: actions come only from the component's registry entry
+(§15.1); `source-write` requires the user's own account on
+that service, explicit tap, and is never agent-initiated;
+`agent-request` is rate-limited by the gate and cannot change
+the guideline, quotas or mutes (§10); every executed action is
+recorded as an `rf:Action` (§4.1) — local feedback is ranking
+input, never published. Extension actions are namespaced
+(`x-<vendor>:<name>`), must declare effect class and
+confirmation level, and degrade to *absent* (not to a guess)
+on renderers that do not know them.
+
+## 19. The feed as maintained state
+
+A feed under this spec is not a stream of posts; it is a
+**maintained document** the agent curates over time. RSS asks
+"what is new?"; this spec asks "what should this user see
+now, in this window, and why?".
+
+- **Lifecycle operations**, all through the gate (§9, §10):
+  `publish` (new element), `update` (new version of an
+  addressable element, `replaces` the old), `supersede`
+  (correction that must be visible as a correction),
+  `retract` (`rf:Tombstone` with reason — the element leaves
+  skeletons, the tombstone remains auditable), `expire`
+  (mandatory `expiresAt` on agent elements; expiry is
+  automatic, not agent-remembered).
+- **Skeleton per window** (§3, §7): for each time window the
+  agent (or the local ranker) publishes an ordered list of
+  element refs with inclusion reasons and ranking signals.
+  Why-shown is therefore data the renderer displays, not an
+  explanation invented after the fact. Windows are views over
+  one maintained store, not separate feeds.
+- **Diffs, not re-dumps**: updates travel as element versions
+  + skeleton changes with idempotency keys (§9), so a
+  renderer can animate/announce "2 new, 1 corrected, 1
+  retracted" instead of silently reshuffling what the user
+  already read. Read state survives updates of the same
+  element; a superseded element the user already read shows
+  its correction state.
+- **Staleness is explicit**: every skeleton carries
+  `generatedAt` and the guideline version; a renderer shows
+  feed age and must not present an expired skeleton as fresh.
+  If the agent stops maintaining the feed, elements expire
+  and the feed visibly empties rather than fossilising.
+
+## 20. Trust and labels are ontology, not decoration
+
+Provenance (§5), evidence (§6) and labels are part of the
+element data model. A conforming renderer **must** surface
+them; they are not optional UI polish an implementation may
+skip to look cleaner.
+
+Mandatory label vocabulary (closed set, extensible only via
+§22): `ai-generated`, `ai-summarised`, `single-source`,
+`stale`, `opinion`, `advice`, `sponsored`, `unsigned`,
+`quarantined-released`, `corrected`, `retracted`. Each label
+is an assertion with issuer (gate, agent, source) and reason,
+in the ATProto sense (§2): labels are statements *about* an
+element, never edits to it, and a renderer must not let an
+agent remove a gate-issued label.
+
+Renderer obligations: labels visible without opening the
+element (at least the safety-relevant subset: ai-generated,
+single-source, sponsored, advice, corrected); `whyShown`
+reachable in one interaction from every element; agent voice
+visually distinct from author voice; signature status (§12)
+shown for agent elements. Fallback rendering (§15.3)
+preserves all of this — degrading presentation must never
+degrade trust information.
+
+## 21. Conformance levels
+
+So "supports the spec" means something checkable, conformance
+is claimed per role and level. A public test suite (schema
+validation, gate cases, fallback cases, label cases) is part
+of the spec deliverable; claiming a level means passing it.
+
+**Agent** (builds/maintains a feed):
+- **A1 — Publisher**: emits schema-valid core elements with
+  provenance, evidence where required, expiry; handles gate
+  errors and dedupe.
+- **A2 — Maintainer**: A1 + updates/supersede/retract,
+  skeletons with why-shown reasons, capability-aware output
+  (§16), quota/rate-limit compliance without gate rejection
+  as the normal path.
+- **A3 — Extension producer**: A2 + extension components with
+  declared fallback and examples (§15.2).
+
+**Renderer** (presents a feed):
+- **R1 — Core renderer**: renders the core catalog, fallback
+  ladder (§15.3), mandatory labels + why-shown (§20), core
+  actions (§18), accessibility roles.
+- **R2 — Negotiating renderer**: R1 + capability advertisement
+  (§16), user presentation preferences outranking hints
+  (§17), maintained-state diffs/staleness (§19).
+- **R3 — Extension renderer**: R2 + named extension
+  components, still degrading unknown ones per §15.3.
+
+**Gate/host** (stores, validates, serves a feed):
+- **G1 — Validating host**: stage-1+2 gate (§9), quarantine,
+  audit log, pause/kill switch, tombstone/expiry enforcement.
+- **G2 — Multi-renderer host**: G1 + capability-filtered
+  skeletons per renderer, trust tiers (§12), export adapters
+  (§11).
+
+rustyfeed 0.3.0 is approximately R1/G1 for the core catalog
+with an A1/A2-shaped local interface; the levels exist so
+other implementations can state precisely what they do.
+
+## 22. Extension governance and versioning
+
+Openness needs a process, or extensions become fragmentation.
+
+- **Namespaces**: `rf:` is reserved for the core. Vendors
+  claim `x-<vendor>:` by registering the prefix, a contact,
+  and their component definitions in the public registry
+  (a directory in the spec repo until a standalone home is
+  chosen, §23). First claim wins; prefixes are never
+  reassigned.
+- **Stability**: a published component definition is
+  immutable in meaning. Additive optional fields may be added
+  under the same name; any breaking change (removed/renamed
+  field, changed semantics, narrower action set) requires a
+  new component name or a new catalog version (§13).
+  Deprecation marks `status: deprecated` + `replacedBy`;
+  deprecated components remain renderable via fallback
+  forever — stored feeds must not rot.
+- **Promotion to core**: an extension used by multiple
+  independent agents/renderers, with a stable definition and
+  test cases, may be proposed for the next core catalog
+  version. Promotion copies the definition into `rf:` with a
+  mapping from the extension name; the extension name keeps
+  working via fallback/alias.
+- **Spec versioning**: the ontology, core catalog, schema and
+  context version together (`schemaVersion`, `catalogId`,
+  §13). Editorial clarifications that change no validation
+  outcome are patch-level; new optional core fields/components
+  are minor; anything that makes a previously valid element
+  invalid is major and needs a new `schemaVersion`.
+- **Licence intent**: the specification text, ontology,
+  schemas and examples are meant to be open for anyone to
+  implement (licence choice itself is §23.7); conformance
+  claims (§21) are the only gate on using the name.
+
+
+## 23. Open decisions for Adam
 
 1. **Name/namespace**: `rf:` + `trueseat.github.io/rustyfeed/ns/v1#`,
    or a standalone spec name/repo (e.g. “OpenFeed Ontology”) so other

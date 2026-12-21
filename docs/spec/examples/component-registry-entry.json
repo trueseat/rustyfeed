@@ -1,0 +1,17 @@
+{
+  "$type": "rf:ComponentDefinition",
+  "component": "rf:Poll",
+  "registry": "rustyfeed:catalog/v1",
+  "status": "stable",
+  "schema": "schema://feed-item/v1#rf:Poll",
+  "slots": ["headline", "options", "closesAt", "evidence"],
+  "actions": ["vote", "openSource", "save", "dismiss", "whyShown"],
+  "fallback": {
+    "component": "rf:Card",
+    "mapping": {"heading": "headline", "text": "abstract"}
+  },
+  "accessibility": {"role": "group", "labelFrom": "headline"},
+  "since": "1.0",
+  "deprecatedIn": null,
+  "replacedBy": null
+}

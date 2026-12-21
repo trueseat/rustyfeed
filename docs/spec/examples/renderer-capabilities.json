@@ -1,0 +1,11 @@
+{
+  "$type": "rf:RendererCapabilities",
+  "renderer": {"id": "rustyfeed-android", "version": "0.3.0"},
+  "schemaVersions": [1],
+  "catalogs": ["rustyfeed:catalog/v1"],
+  "components": ["rf:Post", "rf:Article", "rf:Digest", "rf:Card"],
+  "actions": ["openSource", "save", "dismiss", "muteTopic", "whyShown"],
+  "media": {"images": "optional-off", "video": "poster-only"},
+  "limits": {"maxElementsPerWindow": 100, "maxTextChars": 4000},
+  "accessibility": {"screenReader": true, "reducedMotion": true}
+}
