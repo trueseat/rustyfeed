@@ -56,6 +56,19 @@ from the Java 0.2.x builds, so it updates in place.
   low-evidence items wait in the panel's Review queue for
   approve/reject. Every row has a **Why shown** record. Kill
   switch, approval mode and audit log live in Settings.
+- **Composite components (0.4.0, [FEED-SPEC §23](docs/FEED-SPEC.md))**:
+  new UI components are ontology data, not app code — an
+  agent proposes a definition (typed slots + a bounded
+  template of closed primitives like text/badge/chartLite/
+  row/column, plus a mandatory fallback tree) via
+  `feed.propose_component` or a bundle, and it renders
+  richly only after **you approve it in Review** (never
+  auto-approved; immutable per name+version). Built in and
+  seeded approved: `x-rustyfeed:PriceCard` and
+  `x-rustyfeed:MatchResult`. Items using an unknown or
+  unapproved component still show their declared fallback,
+  labelled `component-fallback`, with provenance, labels
+  and why-shown intact.
 
 Refresh happens only when the panel opens, the app resumes, or
 the user taps Refresh. Nothing polls in the background.
@@ -90,6 +103,6 @@ Known limits: [docs/FEED.md](docs/FEED.md).
 ## Feed specification
 
 Ontology-based specification for an agent-built feed under a
-guideline: [docs/FEED-SPEC.md](docs/FEED-SPEC.md), with JSON
-Schema, JSON-LD context and examples in
-[docs/spec/](docs/spec/).
+guideline: [docs/FEED-SPEC.md](docs/FEED-SPEC.md) (including
+§23, declarative composite components), with JSON Schema,
+JSON-LD context and examples in [docs/spec/](docs/spec/).

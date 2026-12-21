@@ -6,6 +6,10 @@
 //! proposes typed JSON; this module decides publish / quarantine /
 //! reject. No network, no dependencies, plain text only.
 
+use crate::compose::{
+    builtin_definitions, parse_definition, valid_component_name, validate_data,
+    ComponentDefinition, PRIMITIVES,
+};
 use crate::date::parse_date;
 use crate::json::{stringify, Json};
 use crate::model::{Category, FeedItem};
@@ -48,7 +52,7 @@ const SIGNATURE_STATUSES: [&str; 5] = ["unsigned", "signed", "verified", "revoke
 const CONFIDENCES: [&str; 3] = ["low", "medium", "high"];
 const RANKING_CATEGORIES: [&str; 6] = ["mikroblog", "news", "reddit", "custom", "agent", "saved"];
 
-const TOP_LEVEL_FIELDS: [&str; 24] = [
+const TOP_LEVEL_FIELDS: [&str; 25] = [
     "$type",
     "id",
     "schemaVersion",
@@ -73,6 +77,7 @@ const TOP_LEVEL_FIELDS: [&str; 24] = [
     "ranking",
     "actions",
     "replaces",
+    "component",
 ];
 
 const SENSITIVE_KEYWORDS: [&str; 15] = [
@@ -392,6 +397,18 @@ impl Guideline {
 
 // ---------------------------------------------------------------- typed item
 
+/// An item's use of a declarative component (see compose.rs):
+/// `component: {definition, version, data, fallback{headline,
+/// text}}`. `fallback_text` is `fallback.text`, else
+/// `fallback.headline`, else empty.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComponentUse {
+    pub definition: String,
+    pub version: i32,
+    pub data: Json,
+    pub fallback_text: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypedItem {
     pub raw: Json,
@@ -419,6 +436,7 @@ pub struct TypedItem {
     pub actions: Vec<String>,
     pub author: String,
     pub container: String,
+    pub component: Option<ComponentUse>,
     /// container if nonempty, else host of url, else agent_id.
     pub source_label: String,
 }
@@ -755,6 +773,69 @@ fn check_actor(errors: &mut Vec<GateError>, v: &Json, key: &str, expected_type: 
         check_https_url(errors, &url, &format!("{path}.url"));
     }
     name
+}
+
+/// Bound an item's component slot data even before the definition
+/// is known (unknown components may publish on fallback text):
+/// shallow nesting, bounded nodes and string lengths.
+fn check_component_data_bounds(
+    errors: &mut Vec<GateError>,
+    v: &Json,
+    path: &str,
+    depth: usize,
+    nodes: &mut usize,
+) {
+    *nodes += 1;
+    if *nodes > 256 {
+        if *nodes == 257 {
+            shape_err(
+                errors,
+                "too_many",
+                "$.component.data",
+                "component data exceeds 256 nodes",
+            );
+        }
+        return;
+    }
+    if depth > 4 {
+        shape_err(errors, "too_deep", path, "component data nested too deeply");
+        return;
+    }
+    match v {
+        Json::Obj(map) => {
+            for (key, value) in map {
+                check_component_data_bounds(
+                    errors,
+                    value,
+                    &format!("{path}.{key}"),
+                    depth + 1,
+                    nodes,
+                );
+            }
+        }
+        Json::Arr(items) => {
+            for (i, item) in items.iter().enumerate() {
+                check_component_data_bounds(
+                    errors,
+                    item,
+                    &format!("{path}[{i}]"),
+                    depth + 1,
+                    nodes,
+                );
+            }
+        }
+        Json::Str(text) => {
+            if text.chars().count() > 1000 {
+                shape_err(
+                    errors,
+                    "too_long",
+                    path,
+                    "component data string exceeds 1000 chars",
+                );
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Stage-1 shape validation mirroring feed-item.schema.json.
@@ -1500,6 +1581,140 @@ pub fn parse_item(v: &Json, tz_offset_minutes: i32) -> Result<TypedItem, Vec<Gat
         }
     }
 
+    // component: declarative component use (compose.rs). Shape
+    // only here; the gate checks the definition is approved (or a
+    // fallback text is present) and validates data against slots.
+    let mut component: Option<ComponentUse> = None;
+    if let Some(raw) = v.get("component") {
+        if raw.as_map().is_none() {
+            shape_err(
+                &mut errors,
+                "invalid_type",
+                "$.component",
+                "component must be an object",
+            );
+        } else {
+            check_unknown_fields(
+                &mut errors,
+                raw,
+                &["definition", "version", "data", "fallback"],
+                "$.component",
+                false,
+            );
+            let definition = opt_string(
+                &mut errors,
+                raw,
+                "definition",
+                "$.component.definition",
+                128,
+            );
+            if definition.is_empty() {
+                shape_err(
+                    &mut errors,
+                    "missing_field",
+                    "$.component.definition",
+                    "component definition name is required",
+                );
+            } else if !valid_component_name(&definition) {
+                shape_err(
+                    &mut errors,
+                    "invalid_name",
+                    "$.component.definition",
+                    "definition must look like rf:PriceCard or x-acme:PriceCard",
+                );
+            }
+            let version = match get_num(raw, "version") {
+                Some(n) if n.fract() == 0.0 && (1.0..=999.0).contains(&n) => n as i32,
+                _ => {
+                    shape_err(
+                        &mut errors,
+                        "invalid_value",
+                        "$.component.version",
+                        "component version must be an integer in 1..=999",
+                    );
+                    0
+                }
+            };
+            let data = match raw.get("data") {
+                None => obj(vec![]),
+                Some(data @ Json::Obj(map)) => {
+                    if map.len() > 32 {
+                        shape_err(
+                            &mut errors,
+                            "too_many",
+                            "$.component.data",
+                            "component data holds at most 32 keys",
+                        );
+                    }
+                    let mut nodes = 0usize;
+                    check_component_data_bounds(
+                        &mut errors,
+                        data,
+                        "$.component.data",
+                        0,
+                        &mut nodes,
+                    );
+                    data.clone()
+                }
+                Some(_) => {
+                    shape_err(
+                        &mut errors,
+                        "invalid_type",
+                        "$.component.data",
+                        "component data must be an object",
+                    );
+                    obj(vec![])
+                }
+            };
+            let mut fallback_text = String::new();
+            if let Some(fallback) = raw.get("fallback") {
+                if fallback.as_map().is_none() {
+                    shape_err(
+                        &mut errors,
+                        "invalid_type",
+                        "$.component.fallback",
+                        "component fallback must be an object",
+                    );
+                } else {
+                    check_unknown_fields(
+                        &mut errors,
+                        fallback,
+                        &["headline", "text"],
+                        "$.component.fallback",
+                        false,
+                    );
+                    let fb_headline = opt_string(
+                        &mut errors,
+                        fallback,
+                        "headline",
+                        "$.component.fallback.headline",
+                        300,
+                    );
+                    let fb_text = opt_string(
+                        &mut errors,
+                        fallback,
+                        "text",
+                        "$.component.fallback.text",
+                        20000,
+                    );
+                    check_plain_text(&mut errors, &fb_headline, "$.component.fallback.headline");
+                    check_plain_text(&mut errors, &fb_text, "$.component.fallback.text");
+                    fallback_text = if !fb_text.is_empty() {
+                        fb_text
+                    } else {
+                        fb_headline
+                    };
+                }
+            }
+            component = Some(ComponentUse {
+                definition,
+                version,
+                data,
+                fallback_text,
+            });
+        }
+    }
+
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -1537,6 +1752,7 @@ pub fn parse_item(v: &Json, tz_offset_minutes: i32) -> Result<TypedItem, Vec<Gat
         actions,
         author,
         container,
+        component,
         source_label,
     })
 }
@@ -1554,10 +1770,22 @@ pub struct StoreItem {
     pub caller: String,
 }
 
+/// A declarative component definition in the registry. Proposed
+/// definitions wait for user approval; only approved ones render.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoreComponent {
+    pub definition: ComponentDefinition,
+    /// "approved" | "proposed" | "rejected"
+    pub status: String,
+    pub caller: String,
+    pub received_ms: i64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentStore {
     pub guideline: Guideline,
     pub items: Vec<StoreItem>,
+    pub components: Vec<StoreComponent>,
     pub audit: Vec<String>,
     pub paused: bool,
     /// FeedWindow skeleton entries: (item id, score, reasons).
@@ -1606,13 +1834,171 @@ fn keyword_hit(haystack_lower: &str, keyword: &str) -> bool {
 
 impl AgentStore {
     pub fn new(guideline: Guideline) -> Self {
-        AgentStore {
+        let mut store = AgentStore {
             guideline,
             items: Vec::new(),
+            components: Vec::new(),
             audit: Vec::new(),
             paused: false,
             skeleton: Vec::new(),
+        };
+        store.seed_builtin_components();
+        store
+    }
+
+    /// Seed shipped definitions as approved, skipping any
+    /// name+version already in the registry (a user-rejected
+    /// builtin stays rejected).
+    fn seed_builtin_components(&mut self) {
+        for raw in builtin_definitions() {
+            if let Ok(definition) = parse_definition(&raw) {
+                let known = self.components.iter().any(|c| {
+                    c.definition.name == definition.name
+                        && c.definition.version == definition.version
+                });
+                if !known {
+                    self.components.push(StoreComponent {
+                        definition,
+                        status: "approved".to_string(),
+                        caller: "builtin".to_string(),
+                        received_ms: 0,
+                    });
+                }
+            }
         }
+    }
+
+    /// Propose a component definition for user approval. A valid
+    /// definition is always `proposed`, never auto-approved.
+    /// Returns (status, errors) with status proposed|rejected.
+    pub fn propose_component(
+        &mut self,
+        v: &Json,
+        caller: &str,
+        now_ms: i64,
+    ) -> (String, Vec<GateError>) {
+        let label = format!(
+            "{}@{}",
+            get_str(v, "name").unwrap_or(""),
+            get_num(v, "version").unwrap_or(0.0) as i32
+        );
+        if self.paused {
+            self.audit(now_ms, caller, "feed.propose_component", &label, "rejected");
+            return (
+                "rejected".to_string(),
+                vec![GateError::new(
+                    "paused",
+                    "$",
+                    "publishing is paused by the user",
+                    true,
+                )],
+            );
+        }
+        let definition = match parse_definition(v) {
+            Ok(definition) => definition,
+            Err(errors) => {
+                self.audit(now_ms, caller, "feed.propose_component", &label, "rejected");
+                return (
+                    "rejected".to_string(),
+                    errors
+                        .into_iter()
+                        .map(|e| GateError::new(&e.code, &e.path, e.message, true))
+                        .collect(),
+                );
+            }
+        };
+        let duplicate = self.components.iter().any(|c| {
+            c.definition.name == definition.name
+                && c.definition.version == definition.version
+                && (c.status == "approved" || c.status == "proposed")
+        });
+        if duplicate {
+            self.audit(now_ms, caller, "feed.propose_component", &label, "rejected");
+            return (
+                "rejected".to_string(),
+                vec![GateError::new(
+                    "duplicate_component",
+                    "$.name",
+                    format!(
+                        "component {} v{} is already approved or proposed",
+                        definition.name, definition.version
+                    ),
+                    false,
+                )],
+            );
+        }
+        // Re-proposing a previously rejected name+version replaces it.
+        self.components.retain(|c| {
+            !(c.definition.name == definition.name
+                && c.definition.version == definition.version
+                && c.status == "rejected")
+        });
+        self.components.push(StoreComponent {
+            definition,
+            status: "proposed".to_string(),
+            caller: caller.to_string(),
+            received_ms: now_ms,
+        });
+        self.audit(now_ms, caller, "feed.propose_component", &label, "proposed");
+        ("proposed".to_string(), Vec::new())
+    }
+
+    pub fn approve_component(&mut self, name: &str, version: i32, now_ms: i64) -> bool {
+        match self.components.iter_mut().find(|c| {
+            c.definition.name == name && c.definition.version == version && c.status == "proposed"
+        }) {
+            Some(component) => {
+                component.status = "approved".to_string();
+                self.audit(
+                    now_ms,
+                    "user",
+                    "feed.approve_component",
+                    &format!("{name}@{version}"),
+                    "approved",
+                );
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Reject a proposed component, or disable an approved one
+    /// (items using it then publish on fallback text only).
+    pub fn reject_component(&mut self, name: &str, version: i32, now_ms: i64) -> bool {
+        match self.components.iter_mut().find(|c| {
+            c.definition.name == name && c.definition.version == version && c.status != "rejected"
+        }) {
+            Some(component) => {
+                component.status = "rejected".to_string();
+                self.audit(
+                    now_ms,
+                    "user",
+                    "feed.reject_component",
+                    &format!("{name}@{version}"),
+                    "rejected",
+                );
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn approved_definition(&self, name: &str, version: i32) -> Option<&ComponentDefinition> {
+        self.components
+            .iter()
+            .find(|c| {
+                c.definition.name == name
+                    && c.definition.version == version
+                    && c.status == "approved"
+            })
+            .map(|c| &c.definition)
+    }
+
+    pub fn proposed_components(&self) -> Vec<&StoreComponent> {
+        self.components
+            .iter()
+            .filter(|c| c.status == "proposed")
+            .collect()
     }
 
     fn audit(&mut self, now_ms: i64, caller: &str, method: &str, id: &str, outcome: &str) {
@@ -1818,6 +2204,43 @@ impl AgentStore {
             }
         }
 
+        // Declarative component use: an approved definition
+        // validates the slot data; an unknown/unapproved one may
+        // publish only on its fallback text (labelled below).
+        let mut component_fallback = false;
+        if let Some(component) = &item.component {
+            match self.approved_definition(&component.definition, component.version) {
+                Some(definition) => {
+                    for e in validate_data(definition, &component.data) {
+                        let path = e.path.replacen("$.data", "$.component.data", 1);
+                        reject(
+                            &mut errors,
+                            "invalid_component_data",
+                            &path,
+                            format!("{}: {}", e.code, e.message),
+                            true,
+                        );
+                    }
+                }
+                None => {
+                    if component.fallback_text.trim().is_empty() {
+                        reject(
+                            &mut errors,
+                            "unknown_component",
+                            "$.component.definition",
+                            format!(
+                                "component {} v{} is not approved and the item carries no fallback text",
+                                component.definition, component.version
+                            ),
+                            true,
+                        );
+                    } else {
+                        component_fallback = true;
+                    }
+                }
+            }
+        }
+
         // Quotas over stored published+quarantined items.
         let received_in = |window_ms: i64| {
             self.items
@@ -1849,6 +2272,9 @@ impl AgentStore {
 
         // Labels (publish labelled/demoted).
         let mut labels: Vec<String> = Vec::new();
+        if component_fallback {
+            labels.push("component-fallback".to_string());
+        }
         if item.evidence_count == 1
             && ["rf:Digest", "rf:Claim", "rf:Article"].contains(&item.item_type.as_str())
         {
@@ -2144,6 +2570,22 @@ impl AgentStore {
                 }
             ));
         }
+        if let Some(component) = &item.component {
+            if self
+                .approved_definition(&component.definition, component.version)
+                .is_some()
+            {
+                out.push(format!(
+                    "component: {} v{} (approved definition)",
+                    component.definition, component.version
+                ));
+            } else {
+                out.push(format!(
+                    "component: {} v{} (not approved; fallback text shown)",
+                    component.definition, component.version
+                ));
+            }
+        }
         out.push(format!("status: {}", si.status));
         out
     }
@@ -2241,6 +2683,7 @@ impl AgentStore {
         };
         let (mut published, mut quarantined, mut rejected, mut skeleton_entries) =
             (0i32, 0i32, 0i32, 0i32);
+        let mut components_proposed = 0i32;
         let mut guideline_ignored = false;
         let mut results: Vec<Json> = Vec::new();
         for entry in &entries {
@@ -2264,6 +2707,31 @@ impl AgentStore {
                     results.push(obj(vec![
                         ("id", s(get_str(entry, "id").unwrap_or(""))),
                         ("status", s("ignored")),
+                    ]));
+                }
+                Some("rf:ComponentDefinition") => {
+                    // Definitions are proposed for user approval,
+                    // never auto-approved by a bundle import.
+                    let (status, errors) = self.propose_component(entry, caller, now_ms);
+                    if status == "proposed" {
+                        components_proposed += 1;
+                    } else {
+                        rejected += 1;
+                    }
+                    let name = get_str(entry, "name").unwrap_or("");
+                    let version = get_num(entry, "version").unwrap_or(0.0) as i32;
+                    let id = get_str(entry, "id")
+                        .map(|id| id.to_string())
+                        .unwrap_or_else(|| format!("{name}@{version}"));
+                    results.push(obj(vec![
+                        ("id", s(&id)),
+                        ("name", s(name)),
+                        ("version", Json::Num(version as f64)),
+                        ("status", s(&status)),
+                        (
+                            "errors",
+                            Json::Arr(errors.iter().map(|e| e.to_json()).collect()),
+                        ),
                     ]));
                 }
                 _ => {
@@ -2294,6 +2762,7 @@ impl AgentStore {
             ("quarantined", Json::Num(quarantined as f64)),
             ("rejected", Json::Num(rejected as f64)),
             ("skeleton", Json::Num(skeleton_entries as f64)),
+            ("componentsProposed", Json::Num(components_proposed as f64)),
             ("guidelineIgnored", Json::Bool(guideline_ignored)),
             ("results", Json::Arr(results)),
         ])
@@ -2327,6 +2796,18 @@ impl AgentStore {
                 ])
             })
             .collect();
+        let components: Vec<Json> = self
+            .components
+            .iter()
+            .map(|c| {
+                obj(vec![
+                    ("definition", c.definition.raw.clone()),
+                    ("status", s(&c.status)),
+                    ("caller", s(&c.caller)),
+                    ("receivedMs", Json::Num(c.received_ms as f64)),
+                ])
+            })
+            .collect();
         obj(vec![
             ("version", Json::Num(1.0)),
             ("guideline", self.guideline.to_json()),
@@ -2334,6 +2815,7 @@ impl AgentStore {
             ("audit", arr_strs(&self.audit)),
             ("skeleton", Json::Arr(skeleton)),
             ("items", Json::Arr(items)),
+            ("components", Json::Arr(components)),
         ])
     }
 
@@ -2346,6 +2828,39 @@ impl AgentStore {
             .and_then(Guideline::from_json)
             .unwrap_or_else(|| Guideline::default_guideline(Vec::new()));
         let mut store = AgentStore::new(guideline);
+        // Component registry: restore what was persisted (invalid
+        // entries skipped), then seed any missing builtins so old
+        // stores without a components key upgrade in place.
+        if let Some(entries) = v.get("components").and_then(|c| c.as_list()) {
+            store.components.clear();
+            for entry in entries {
+                let raw = match entry.get("definition") {
+                    Some(raw) => raw,
+                    None => continue,
+                };
+                let definition = match parse_definition(raw) {
+                    Ok(definition) => definition,
+                    Err(_) => continue,
+                };
+                let status = get_str(entry, "status").unwrap_or("");
+                if !["approved", "proposed", "rejected"].contains(&status) {
+                    continue;
+                }
+                if store.components.iter().any(|c| {
+                    c.definition.name == definition.name
+                        && c.definition.version == definition.version
+                }) {
+                    continue;
+                }
+                store.components.push(StoreComponent {
+                    definition,
+                    status: status.to_string(),
+                    caller: get_str(entry, "caller").unwrap_or("").to_string(),
+                    received_ms: get_num(entry, "receivedMs").unwrap_or(0.0) as i64,
+                });
+            }
+            store.seed_builtin_components();
+        }
         store.paused = get_bool(v, "paused").unwrap_or(false);
         if let Some(audit) = get_str_list(v, "audit") {
             store.audit = audit;
@@ -2435,6 +2950,93 @@ fn outcome_json(outcome: &Outcome, id: &str) -> Json {
 }
 
 impl AgentStore {
+    /// Approved + proposed components for agents/review UI. The
+    /// full definition raw is included for approved components.
+    fn components_json(&self) -> Json {
+        let components: Vec<Json> = self
+            .components
+            .iter()
+            .filter(|c| c.status == "approved" || c.status == "proposed")
+            .map(|c| {
+                let def = &c.definition;
+                let slots: Vec<Json> = def
+                    .slots
+                    .iter()
+                    .map(|slot| {
+                        obj(vec![
+                            ("name", s(&slot.name)),
+                            ("type", s(&slot.kind)),
+                            ("required", Json::Bool(slot.required)),
+                        ])
+                    })
+                    .collect();
+                let mut pairs: Vec<(&str, Json)> = vec![
+                    ("name", s(&def.name)),
+                    ("version", Json::Num(def.version as f64)),
+                    ("title", s(&def.title)),
+                    ("description", s(&def.description)),
+                    ("status", s(&c.status)),
+                    ("labels", arr_strs(&def.labels)),
+                    ("slots", Json::Arr(slots)),
+                    ("sample", def.sample.clone()),
+                    ("caller", s(&c.caller)),
+                ];
+                if c.status == "approved" {
+                    pairs.push(("definition", def.raw.clone()));
+                }
+                obj(pairs)
+            })
+            .collect();
+        Json::Arr(components)
+    }
+
+    fn capabilities_json(&self) -> Json {
+        let approved: Vec<&StoreComponent> = self
+            .components
+            .iter()
+            .filter(|c| c.status == "approved")
+            .collect();
+        obj(vec![
+            (
+                "primitives",
+                Json::Arr(PRIMITIVES.iter().map(|p| s(p)).collect()),
+            ),
+            ("maxDepth", Json::Num(6.0)),
+            ("maxNodes", Json::Num(64.0)),
+            ("maxChildren", Json::Num(16.0)),
+            ("maxSlots", Json::Num(24.0)),
+            (
+                "slotTypes",
+                Json::Arr(
+                    ["string", "number", "boolean", "series", "checklist", "url"]
+                        .iter()
+                        .map(|t| s(t))
+                        .collect(),
+                ),
+            ),
+            ("actions", Json::Arr(ACTIONS.iter().map(|a| s(a)).collect())),
+            (
+                "approvedComponents",
+                Json::Arr(
+                    approved
+                        .iter()
+                        .map(|c| {
+                            obj(vec![
+                                ("name", s(&c.definition.name)),
+                                ("version", Json::Num(c.definition.version as f64)),
+                                ("title", s(&c.definition.title)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "approvedComponentNames",
+                Json::Arr(approved.iter().map(|c| s(&c.definition.name)).collect()),
+            ),
+        ])
+    }
+
     fn describe_json(&self) -> Json {
         let tool = |name: &str, description: &str| {
             obj(vec![("name", s(name)), ("description", s(description))])
@@ -2469,8 +3071,11 @@ impl AgentStore {
                     tool("feed.retract_item", "Retract a stored item by id (params.id)."),
                     tool("feed.search_existing", "Search stored and source items before publishing to avoid duplicates (params.query)."),
                     tool("feed.publish_skeleton", "Publish a FeedWindow skeleton: ordered item refs with scores and reasons (params.skeleton)."),
+                    tool("feed.propose_component", "Propose a declarative rf:ComponentDefinition built from primitives (params.definition); always proposed for user approval, never auto-approved."),
+                    tool("feed.list_components", "List approved and proposed components with slots and labels; approved entries carry the full definition."),
                 ]),
             ),
+            ("capabilities", self.capabilities_json()),
             (
                 "resources",
                 Json::Arr(vec![
@@ -2478,6 +3083,8 @@ impl AgentStore {
                     resource("schema://feed-item/v1", "Feed item schema summary", "Stage-1 shape contract for rf: items."),
                     resource("catalog://feed/v1", "Feed catalog", "Allowed item types, actions and vocabularies."),
                     resource("preferences://current", "User preferences", "Followed topics, mutes and approval mode."),
+                    resource("components://registry", "Component registry", "Approved and proposed declarative components with slots and labels."),
+                    resource("capabilities://renderer", "Renderer capabilities", "Primitive set, composition limits, actions and approved component names."),
                 ]),
             ),
             (
@@ -2506,7 +3113,14 @@ impl AgentStore {
              feed.search_existing before publishing, feed.validate_item to \
              dry-run, then feed.publish_item; fix structured errors \
              (code/path/message/retryable) instead of retrying blindly. \
-             Quotas: {}/hour, {}/day, max share per source {}. Approval mode: {}.",
+             Quotas: {}/hour, {}/day, max share per source {}. Approval mode: {}. \
+             Components: items may carry component {{definition, version, data, \
+             fallback {{headline, text}}}} referencing an approved declarative \
+             component (feed.list_components); unknown/unapproved components \
+             publish only on fallback text. New components are pure data composed \
+             from primitives [{}] (slots + template + mandatory fallback, depth \
+             <=6, nodes <=64, no expressions or scripts) and are proposed with \
+             feed.propose_component for user approval, never auto-approved.",
             ITEM_TYPES.join(", "),
             self.guideline.id,
             self.guideline.version,
@@ -2517,6 +3131,7 @@ impl AgentStore {
             self.guideline.per_day,
             self.guideline.max_share_per_source,
             self.guideline.approval_mode,
+            PRIMITIVES.join(", "),
         )
     }
 
@@ -2624,6 +3239,31 @@ impl AgentStore {
                 }
                 None => rpc_error(id, -32602, "params.skeleton is required"),
             },
+            "feed.propose_component" => match params.get("definition") {
+                Some(definition) => {
+                    let name = get_str(definition, "name").unwrap_or("").to_string();
+                    let version = get_num(definition, "version").unwrap_or(0.0) as i32;
+                    let (status, errors) = self.propose_component(definition, caller, now_ms);
+                    let is_error = status == "rejected";
+                    rpc_result(
+                        id,
+                        obj(vec![
+                            ("name", s(&name)),
+                            ("version", Json::Num(version as f64)),
+                            ("status", s(&status)),
+                            (
+                                "errors",
+                                Json::Arr(errors.iter().map(|e| e.to_json()).collect()),
+                            ),
+                        ]),
+                        is_error,
+                    )
+                }
+                None => rpc_error(id, -32602, "params.definition is required"),
+            },
+            "feed.list_components" => {
+                rpc_result(id, obj(vec![("components", self.components_json())]), false)
+            }
             "resources/read" => {
                 let uri = get_str(params, "uri").unwrap_or("");
                 let content = match uri {
@@ -2701,6 +3341,10 @@ impl AgentStore {
                             ]),
                         ),
                     ])),
+                    "components://registry" => Some(obj(vec![
+                        ("components", self.components_json()),
+                    ])),
+                    "capabilities://renderer" => Some(self.capabilities_json()),
                     _ => None,
                 };
                 match content {

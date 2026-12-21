@@ -5,6 +5,7 @@
 //! auto+quarantine (guideline.approval_mode = "auto").
 
 use crate::engine::{now_millis, Engine};
+use rustyfeed_core::compose::{self, ResolvedNode};
 use rustyfeed_core::json::{self, Json};
 use rustyfeed_core::ontology::{AgentStore, Guideline};
 use rustyfeed_core::source::parse_list;
@@ -126,12 +127,20 @@ pub fn import_bundle(engine: &Engine, text: &str, caller: &str) -> String {
     match summary {
         Some(s) => {
             let get = |k: &str| s.get(k).map(|v| v.as_int()).unwrap_or(0);
-            format!(
+            let mut summary = format!(
                 "Agent bundle: {} published, {} quarantined for review, {} rejected.",
                 get("published"),
                 get("quarantined"),
                 get("rejected")
-            )
+            );
+            let proposed = get("componentsProposed");
+            if proposed > 0 {
+                summary.push_str(&format!(
+                    " {proposed} component{} proposed for review.",
+                    if proposed == 1 { "" } else { "s" }
+                ));
+            }
+            summary
         }
         None => "Bundle import failed: agent store not initialised.".into(),
     }
@@ -139,6 +148,10 @@ pub fn import_bundle(engine: &Engine, text: &str, caller: &str) -> String {
 
 /// One published/quarantined agent item as a feed row plus the
 /// labels/reasons the shell renders (why-shown, review).
+/// `component` is the item's declarative component tree,
+/// resolved once here (never per frame) against the approved
+/// definition; `component_name` is the definition name it used
+/// (empty when the item carries no component).
 #[derive(Clone)]
 pub struct AgentRow {
     pub item: FeedItem,
@@ -146,15 +159,55 @@ pub struct AgentRow {
     pub labels: Vec<String>,
     pub reasons: Vec<String>,
     pub caller: String,
+    pub component: Option<ResolvedNode>,
+    pub component_name: String,
 }
 
-fn to_row(store_item: &rustyfeed_core::ontology::StoreItem) -> AgentRow {
+/// First Image url in a resolved tree (depth-first), for the
+/// shell's existing image loading.
+fn first_image_url(node: &ResolvedNode) -> Option<&str> {
+    match node {
+        ResolvedNode::Image { url, .. } if !url.is_empty() => Some(url),
+        ResolvedNode::Row { children }
+        | ResolvedNode::Column { children }
+        | ResolvedNode::Stack { children } => children.iter().find_map(first_image_url),
+        _ => None,
+    }
+}
+
+fn to_row(store: &AgentStore, store_item: &rustyfeed_core::ontology::StoreItem) -> AgentRow {
     let t = &store_item.item;
-    let summary = if !t.abstract_text.is_empty() {
+    // Declarative component: resolve against the approved
+    // definition; on resolve failure use the definition's
+    // declared fallback. No approved definition (unknown or
+    // still proposed) -> no tree, the item renders as plain
+    // text with fallback_text in the summary path below.
+    let mut component = None;
+    let mut component_name = String::new();
+    if let Some(use_) = &t.component {
+        component_name = use_.definition.clone();
+        if let Some(def) = store.approved_definition(&use_.definition, use_.version) {
+            component = match compose::resolve(def, &use_.data, &t.raw) {
+                Ok(node) => Some(node),
+                Err(_) => compose::resolve_fallback(def, &use_.data, &t.raw).ok(),
+            };
+        }
+    }
+    let mut summary = if !t.abstract_text.is_empty() {
         t.abstract_text.clone()
     } else {
         t.text.chars().take(500).collect()
     };
+    if summary.is_empty() {
+        if let Some(use_) = &t.component {
+            summary = use_.fallback_text.clone();
+        }
+    }
+    let image_url = component
+        .as_ref()
+        .and_then(first_image_url)
+        .unwrap_or("")
+        .to_string();
     AgentRow {
         item: FeedItem {
             id: t.id.clone(),
@@ -171,12 +224,14 @@ fn to_row(store_item: &rustyfeed_core::ontology::StoreItem) -> AgentRow {
             },
             tags: t.concepts.iter().map(|(label, _)| label.clone()).collect(),
             score: 0,
-            image_url: String::new(),
+            image_url,
         },
         id: t.id.clone(),
         labels: store_item.labels.clone(),
         reasons: store_item.reasons.clone(),
         caller: store_item.caller.clone(),
+        component,
+        component_name,
     }
 }
 
@@ -186,7 +241,7 @@ pub fn published_rows() -> Vec<AgentRow> {
             .store
             .published_items(now_millis())
             .iter()
-            .map(|i| to_row(i))
+            .map(|i| to_row(&state.store, i))
             .collect()
     })
     .unwrap_or_default()
@@ -198,10 +253,75 @@ pub fn quarantined_rows() -> Vec<AgentRow> {
             .store
             .quarantined_items()
             .iter()
-            .map(|i| to_row(i))
+            .map(|i| to_row(&state.store, i))
             .collect()
     })
     .unwrap_or_default()
+}
+
+/// One proposed (not yet approved) component definition as a
+/// Review card: identity, who proposed it, mandatory labels and
+/// a preview tree resolved once from the definition's sample
+/// data (declared fallback when the sample fails to resolve).
+#[derive(Clone)]
+pub struct ComponentRow {
+    pub name: String,
+    pub version: i32,
+    pub title: String,
+    pub description: String,
+    pub caller: String,
+    pub labels: Vec<String>,
+    pub preview: Option<ResolvedNode>,
+}
+
+pub fn proposed_component_rows() -> Vec<ComponentRow> {
+    with_state(|state| {
+        let empty_item = Json::Obj(std::collections::BTreeMap::new());
+        state
+            .store
+            .proposed_components()
+            .iter()
+            .map(|entry| {
+                let def = &entry.definition;
+                let preview = match compose::resolve(def, &def.sample, &empty_item) {
+                    Ok(node) => Some(node),
+                    Err(_) => compose::resolve_fallback(def, &def.sample, &empty_item).ok(),
+                };
+                ComponentRow {
+                    name: def.name.clone(),
+                    version: def.version,
+                    title: def.title.clone(),
+                    description: def.description.clone(),
+                    caller: entry.caller.clone(),
+                    labels: def.labels.clone(),
+                    preview,
+                }
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+pub fn approve_component(name: &str, version: i32) -> bool {
+    with_state(|state| {
+        let ok = state.store.approve_component(name, version, now_millis());
+        if ok {
+            save(state);
+        }
+        ok
+    })
+    .unwrap_or(false)
+}
+
+pub fn reject_component(name: &str, version: i32) -> bool {
+    with_state(|state| {
+        let ok = state.store.reject_component(name, version, now_millis());
+        if ok {
+            save(state);
+        }
+        ok
+    })
+    .unwrap_or(false)
 }
 
 pub fn approve(id: &str) -> bool {
@@ -236,6 +356,8 @@ pub struct GuidelineInfo {
     pub paused: bool,
     pub published: usize,
     pub quarantined: usize,
+    pub components_approved: usize,
+    pub components_proposed: usize,
     pub audit_tail: Vec<String>,
 }
 
@@ -246,6 +368,13 @@ pub fn guideline_info() -> Option<GuidelineInfo> {
         paused: state.store.paused,
         published: state.store.published_items(now_millis()).len(),
         quarantined: state.store.quarantined_items().len(),
+        components_approved: state
+            .store
+            .components
+            .iter()
+            .filter(|c| c.status == "approved")
+            .count(),
+        components_proposed: state.store.proposed_components().len(),
         audit_tail: state.store.audit.iter().rev().take(8).cloned().collect(),
     })
 }

@@ -1,0 +1,83 @@
+{
+  "$type": "rf:Card",
+  "abstract": "Price dropped from 1 599 zł at example.org.",
+  "actions": [
+    "openSource",
+    "save",
+    "dismiss",
+    "whyShown",
+    "report"
+  ],
+  "catalogId": "rustyfeed:catalog/v1",
+  "component": {
+    "definition": "x-rustyfeed:PriceCard",
+    "version": 1,
+    "data": {
+      "product": "Example headphones",
+      "price": "1 299 zł",
+      "oldPrice": "1 599 zł",
+      "discount": "-19%",
+      "history": [
+        1599,
+        1499,
+        1399,
+        1299
+      ],
+      "shop": "example.org"
+    },
+    "fallback": {
+      "headline": "Example headphones — 1 299 zł",
+      "text": "Price dropped from 1 599 zł at example.org."
+    }
+  },
+  "concepts": [
+    {
+      "label": "technologia",
+      "scheme": "followed"
+    }
+  ],
+  "evidence": [
+    {
+      "primary": true,
+      "publisher": "example.org",
+      "relation": "supports",
+      "retrievedAt": "2026-12-21T14:00:00+01:00",
+      "title": "Example headphones offer",
+      "url": "https://example.org/offer/headphones"
+    }
+  ],
+  "expiresAt": "2026-12-22T14:05:00+01:00",
+  "generatedAt": "2026-12-21T14:05:00+01:00",
+  "headline": "Example headphones — 1 299 zł",
+  "id": "urn:rf:item:price-headphones-2026-12-21",
+  "language": "pl",
+  "provenance": {
+    "agentId": "agent:adam-main",
+    "derivedFrom": [
+      {
+        "id": "urn:rf:item:offer-headphones-source",
+        "url": "https://example.org/offer/headphones"
+      }
+    ],
+    "guideline": {
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "id": "guideline:adam-main",
+      "version": 3
+    },
+    "kind": "agent-generated",
+    "signatureStatus": "unsigned"
+  },
+  "publishedAt": "2026-12-21T14:00:00+01:00",
+  "ranking": {
+    "category": "agent",
+    "matchedConcepts": [
+      "technologia"
+    ],
+    "reasons": [
+      "followed tag: technologia",
+      "price drop"
+    ]
+  },
+  "schemaVersion": 1,
+  "url": "https://example.org/offer/headphones"
+}

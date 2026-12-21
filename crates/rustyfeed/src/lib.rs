@@ -18,10 +18,11 @@ pub mod bridge;
 
 use engine::{now_millis, Engine, FeedResult};
 use gpui::{
-    canvas, div, img, prelude::*, px, rgb, App, Context, DispatchPhase, Div, ElementId,
-    LongPressEvent, RenderImage, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, Window,
-    WindowOptions,
+    canvas, div, img, prelude::*, px, relative, rgb, App, Context, DispatchPhase, Div,
+    ElementId, LongPressEvent, RenderImage, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
+    Window, WindowOptions,
 };
+use rustyfeed_core::compose::{node_count, ResolvedNode};
 use rustyfeed_core::ranker::{rank, SourceFilter, WINDOW_HOURS};
 use rustyfeed_core::settings::{Settings, INTERVAL_CHOICES};
 use rustyfeed_core::source::{invalid_entries, MAX_SUBREDDITS, MAX_TAGS};
@@ -93,6 +94,7 @@ pub struct FeedApp {
     poll_started: bool,
     agent_rows: Vec<agent::AgentRow>,
     quarantine_rows: Vec<agent::AgentRow>,
+    component_rows: Vec<agent::ComponentRow>,
     show_review: bool,
     why: Option<(String, Vec<String>)>,
 }
@@ -250,6 +252,7 @@ impl FeedApp {
             poll_started: false,
             agent_rows: agent::published_rows(),
             quarantine_rows: agent::quarantined_rows(),
+            component_rows: agent::proposed_component_rows(),
             show_review: false,
             why: None,
         }
@@ -258,6 +261,7 @@ impl FeedApp {
     fn refresh_agent(&mut self) {
         self.agent_rows = agent::published_rows();
         self.quarantine_rows = agent::quarantined_rows();
+        self.component_rows = agent::proposed_component_rows();
     }
 
     fn apply_ranking(&mut self) {
@@ -314,7 +318,18 @@ impl FeedApp {
             (item.summary.chars().count() / summary_chars + 1).min(2) as f32
         };
         let mut h = 24.0 + title_lines * 21.0 + 20.0;
-        if summary_lines > 0.0 {
+        // A resolved component tree replaces the summary; its
+        // height is estimated from the node count (the gate
+        // already bounds tree size), capped like the summary.
+        let component_nodes = self
+            .agent_rows
+            .iter()
+            .find(|r| r.id == item.id)
+            .and_then(|r| r.component.as_ref())
+            .map(node_count);
+        if let Some(nodes) = component_nodes {
+            h += 4.0 + (nodes as f32 * 22.0).min(320.0);
+        } else if summary_lines > 0.0 {
             h += 4.0 + summary_lines * 17.0;
         }
         if self.engine.settings().images_enabled
@@ -941,13 +956,18 @@ impl FeedApp {
                             }
                         },
                     ))
-                    .children(if self.quarantine_rows.is_empty() {
+                    .children(if self.quarantine_rows.is_empty()
+                        && self.component_rows.is_empty()
+                    {
                         Vec::new()
                     } else {
                         vec![self.chip(
                             "open-review".into(),
-                            format!("Review ({})", self.quarantine_rows.len()),
-                            "Review quarantined agent items".into(),
+                            format!(
+                                "Review ({})",
+                                self.quarantine_rows.len() + self.component_rows.len()
+                            ),
+                            "Review quarantined agent items and proposed components".into(),
                             self.show_review,
                             cx,
                             |this| {
@@ -1027,7 +1047,11 @@ impl FeedApp {
                         div()
                             .text_sm()
                             .text_color(rgb(COLOR_MUTED))
-                            .child("Quarantined agent items — held by the publish gate (auto+quarantine). Approve to publish, reject to discard."),
+                            .child(if self.component_rows.is_empty() {
+                                "Quarantined agent items — held by the publish gate (auto+quarantine). Approve to publish, reject to discard."
+                            } else {
+                                "Quarantined agent items and proposed components — held by the publish gate (auto+quarantine). Approve to publish, reject to discard."
+                            }),
                     )
                     .children(self.quarantine_rows.clone().into_iter().map(|row| {
                         let approve_id = row.id.clone();
@@ -1052,6 +1076,9 @@ impl FeedApp {
                             card = card.child(
                                 div().text_sm().text_color(rgb(COLOR_MUTED)).child(row.item.summary.clone()),
                             );
+                        }
+                        if let Some(node) = &row.component {
+                            card = card.child(self.render_node(node, &row.item, cx));
                         }
                         for reason in &row.reasons {
                             card = card.child(
@@ -1094,9 +1121,317 @@ impl FeedApp {
                                     },
                                 )),
                         )
+                    }))
+                    // Proposed component definitions: declarative
+                    // compositions of primitives, previewed from
+                    // their sample data. Approving one lets agent
+                    // items render with it; until then items using
+                    // it fall back to plain text.
+                    .children(self.component_rows.clone().into_iter().map(|row| {
+                        let approve_name = row.name.clone();
+                        let reject_name = row.name.clone();
+                        let version = row.version;
+                        let title = if row.title.is_empty() {
+                            row.name.clone()
+                        } else {
+                            row.title.clone()
+                        };
+                        let mut card = div()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .rounded_lg()
+                            .bg(rgb(COLOR_CARD))
+                            .px_4()
+                            .py_3()
+                            .child(div().font_weight(gpui::FontWeight::BOLD).child(title))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(COLOR_ACCENT))
+                                    .child(format!(
+                                        "Component {} v{} · via {}",
+                                        row.name, row.version, row.caller
+                                    )),
+                            );
+                        if !row.description.is_empty() {
+                            card = card.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(COLOR_MUTED))
+                                    .child(row.description.clone()),
+                            );
+                        }
+                        for label in &row.labels {
+                            card = card.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(COLOR_MUTED))
+                                    .child(format!("Label: {label}")),
+                            );
+                        }
+                        if let Some(preview) = &row.preview {
+                            // Dummy item: preview actions have no
+                            // real item to act on, so open/save/
+                            // why resolve against this placeholder.
+                            let preview_item = FeedItem {
+                                id: format!("component:{}:v{}", row.name, row.version),
+                                title: row.title.clone(),
+                                ..FeedItem::default()
+                            };
+                            card = card
+                                .child(
+                                    div()
+                                        .pt_1()
+                                        .text_xs()
+                                        .text_color(rgb(COLOR_MUTED))
+                                        .child("Preview (sample data)"),
+                                )
+                                .child(self.render_node(preview, &preview_item, cx));
+                        }
+                        card.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .pt_2()
+                                .child(self.chip(
+                                    format!("approve-component-{}-v{}", row.name, row.version),
+                                    "Approve component".into(),
+                                    "Approve proposed component".into(),
+                                    true,
+                                    cx,
+                                    move |this| {
+                                        agent::approve_component(&approve_name, version);
+                                        this.refresh_agent();
+                                        this.apply_ranking();
+                                    },
+                                ))
+                                .child(self.chip(
+                                    format!("reject-component-{}-v{}", row.name, row.version),
+                                    "Reject".into(),
+                                    "Reject proposed component".into(),
+                                    false,
+                                    cx,
+                                    move |this| {
+                                        agent::reject_component(&reject_name, version);
+                                        this.refresh_agent();
+                                        this.apply_ranking();
+                                    },
+                                )),
+                        )
                     })),
             );
         list
+    }
+
+    /// Render a resolved declarative component tree. The tree
+    /// was resolved once in agent.rs (never per frame); the
+    /// gate bounds its size, and depth is capped here too.
+    fn render_node(&self, node: &ResolvedNode, item: &FeedItem, cx: &mut Context<Self>) -> Div {
+        self.render_node_at(node, item, 0, &item.id, cx)
+    }
+
+    fn render_node_at(
+        &self,
+        node: &ResolvedNode,
+        item: &FeedItem,
+        depth: usize,
+        seed: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if depth > 8 {
+            return div().text_sm().text_color(rgb(COLOR_MUTED)).child("…");
+        }
+        match node {
+            ResolvedNode::Text { text, style } => {
+                let color = match style.as_str() {
+                    "muted" => COLOR_MUTED,
+                    "accent" => COLOR_ACCENT,
+                    "error" => COLOR_ERROR,
+                    _ => COLOR_TEXT,
+                };
+                div().text_sm().text_color(rgb(color)).child(text.clone())
+            }
+            ResolvedNode::Heading { text } => div()
+                .font_weight(gpui::FontWeight::BOLD)
+                .child(text.clone()),
+            ResolvedNode::Badge { text } => div().flex().flex_row().child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(COLOR_ACCENT))
+                    .text_xs()
+                    .text_color(rgb(COLOR_ACCENT))
+                    .child(text.clone()),
+            ),
+            ResolvedNode::Divider => div().mt_1().mb_1().h(px(1.0)).w_full().bg(rgb(0x333333)),
+            ResolvedNode::KeyValue { label, value } => div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(COLOR_MUTED))
+                        .child(label.clone()),
+                )
+                .child(div().flex_1().text_sm().child(value.clone())),
+            ResolvedNode::Progress { label, fraction } => {
+                let frac = (*fraction as f32).clamp(0.0, 1.0);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_sm()
+                                    .text_color(rgb(COLOR_MUTED))
+                                    .child(label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(COLOR_MUTED))
+                                    .child(format!("{:.0}%", frac * 100.0)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(8.0))
+                            .w_full()
+                            .rounded_full()
+                            .bg(rgb(0x333333))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(frac))
+                                    .rounded_full()
+                                    .bg(rgb(COLOR_ACCENT)),
+                            ),
+                    )
+            }
+            ResolvedNode::Checklist { items } => {
+                let mut col = div().flex().flex_col().gap_1();
+                for (text, done) in items {
+                    col = col.child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(if *done { COLOR_MUTED } else { COLOR_TEXT }))
+                            .child(format!("{} {text}", if *done { "☑" } else { "☐" })),
+                    );
+                }
+                col
+            }
+            ResolvedNode::Image { url, alt } => {
+                let loaded = if self.engine.settings().images_enabled {
+                    match self.images.get(url) {
+                        Some(Some(image)) => Some(image.clone()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                match loaded {
+                    Some(image) => div().child(img(image).w_full().h(px(180.0)).rounded_lg()),
+                    None => div()
+                        .text_sm()
+                        .text_color(rgb(COLOR_MUTED))
+                        .child(if alt.is_empty() {
+                            "Image".to_string()
+                        } else {
+                            alt.clone()
+                        }),
+                }
+            }
+            ResolvedNode::Action { label, action } => {
+                let action_item = item.clone();
+                let action_name = action.clone();
+                div().flex().flex_row().child(self.chip(
+                    format!("component-action-{seed}-{action}"),
+                    label.clone(),
+                    label.clone(),
+                    false,
+                    cx,
+                    move |this| match action_name.as_str() {
+                        "openSource" => this.open_item(&action_item),
+                        "save" => this.toggle_saved(&action_item),
+                        "whyShown" => this.show_why(&action_item),
+                        // dismiss / mute* / report (and anything
+                        // unknown) are not wired to real effects
+                        // yet — say so instead of pretending.
+                        other => {
+                            this.status_override = Some(format!(
+                                "Action '{other}' is not available in this build yet — nothing was done."
+                            ));
+                        }
+                    },
+                ))
+            }
+            ResolvedNode::ChartLite { label, values } => {
+                let max = values.iter().cloned().fold(0.0f64, f64::max);
+                let mut bars = div().flex().flex_row().items_end().gap_1().h(px(52.0));
+                for value in values {
+                    let norm = if max > 0.0 {
+                        (value.max(0.0) / max) as f32
+                    } else {
+                        0.0
+                    };
+                    bars = bars.child(
+                        div()
+                            .w(px(14.0))
+                            .h(px(4.0 + norm * 44.0))
+                            .bg(rgb(COLOR_ACCENT)),
+                    );
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(COLOR_MUTED))
+                            .child(label.clone()),
+                    )
+                    .child(bars)
+            }
+            ResolvedNode::Row { children } => {
+                let mut row = div().flex().flex_row().flex_wrap().gap_2().items_center();
+                for (i, child) in children.iter().enumerate() {
+                    row = row.child(self.render_node_at(
+                        child,
+                        item,
+                        depth + 1,
+                        &format!("{seed}.{i}"),
+                        cx,
+                    ));
+                }
+                row
+            }
+            ResolvedNode::Column { children } | ResolvedNode::Stack { children } => {
+                let mut col = div().flex().flex_col().gap_1();
+                for (i, child) in children.iter().enumerate() {
+                    col = col.child(self.render_node_at(
+                        child,
+                        item,
+                        depth + 1,
+                        &format!("{seed}.{i}"),
+                        cx,
+                    ));
+                }
+                col
+            }
+        }
     }
 
     fn render_row(&self, index: usize, item: &FeedItem, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
@@ -1160,7 +1495,17 @@ impl FeedApp {
                     .text_color(rgb(COLOR_ACCENT))
                     .child(meta),
             );
-        if !item.summary.is_empty() {
+        // A resolved component tree replaces the summary (title,
+        // meta/labels and the why chip stay); its Image nodes
+        // render inline, so the standalone image is skipped.
+        let component = self
+            .agent_rows
+            .iter()
+            .find(|r| r.id == item.id)
+            .and_then(|r| r.component.as_ref());
+        if let Some(node) = component {
+            row = row.child(div().pt_1().child(self.render_node(node, item, cx)));
+        } else if !item.summary.is_empty() {
             row = row.child(
                 div()
                     .pt_1()
@@ -1169,7 +1514,7 @@ impl FeedApp {
                     .child(item.summary.clone()),
             );
         }
-        if settings.images_enabled {
+        if component.is_none() && settings.images_enabled {
             if let Some(Some(image)) = self.images.get(&item.image_url) {
                 row = row.child(
                     img(image.clone())
@@ -1562,6 +1907,16 @@ impl FeedApp {
                         info.published,
                         info.quarantined,
                         if info.paused { " · PAUSED" } else { "" }
+                    )))
+                    .child(self.note(&format!(
+                        "Components: {} approved · {} proposed{}",
+                        info.components_approved,
+                        info.components_proposed,
+                        if info.components_proposed > 0 {
+                            " (approve in Review on the panel)"
+                        } else {
+                            ""
+                        }
                     )))
                     .child(
                         div()

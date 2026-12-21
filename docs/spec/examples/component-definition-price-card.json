@@ -1,0 +1,120 @@
+{
+  "$type": "rf:ComponentDefinition",
+  "id": "urn:rf:component:x-rustyfeed:PriceCard:1",
+  "name": "x-rustyfeed:PriceCard",
+  "version": 1,
+  "title": "Price card",
+  "description": "Product price with optional discount, price history sparkline and shop.",
+  "slots": [
+    {
+      "name": "product",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "price",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "oldPrice",
+      "type": "string",
+      "required": false
+    },
+    {
+      "name": "discount",
+      "type": "string",
+      "required": false
+    },
+    {
+      "name": "history",
+      "type": "series",
+      "required": false
+    },
+    {
+      "name": "shop",
+      "type": "string",
+      "required": false
+    }
+  ],
+  "template": {
+    "kind": "column",
+    "children": [
+      {
+        "kind": "heading",
+        "bind": "product"
+      },
+      {
+        "kind": "row",
+        "children": [
+          {
+            "kind": "badge",
+            "bind": "discount"
+          },
+          {
+            "kind": "text",
+            "bind": "price",
+            "style": "accent"
+          },
+          {
+            "kind": "text",
+            "bind": "oldPrice",
+            "style": "muted",
+            "prefix": "(",
+            "suffix": ")"
+          }
+        ]
+      },
+      {
+        "kind": "chartLite",
+        "label": "Price history",
+        "bind": "history"
+      },
+      {
+        "kind": "keyValue",
+        "label": "Shop",
+        "bind": "shop"
+      },
+      {
+        "kind": "action",
+        "label": "Open source",
+        "action": "openSource"
+      }
+    ]
+  },
+  "fallback": {
+    "kind": "column",
+    "children": [
+      {
+        "kind": "heading",
+        "bind": "$item.headline"
+      },
+      {
+        "kind": "text",
+        "bind": "price",
+        "prefix": "Price: "
+      },
+      {
+        "kind": "text",
+        "bind": "$item.abstract",
+        "style": "muted"
+      }
+    ]
+  },
+  "labels": [
+    "price"
+  ],
+  "sample": {
+    "product": "Example headphones",
+    "price": "1 299 zł",
+    "oldPrice": "1 599 zł",
+    "discount": "-19%",
+    "history": [
+      1599,
+      1499,
+      1399,
+      1299
+    ],
+    "shop": "example.org"
+  }
+}

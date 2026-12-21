@@ -23,6 +23,15 @@ component registry and rendering framework. §15–§22 are
 conformance levels); rustyfeed 0.3.0 implements the strict v1
 core catalog only, as noted where behaviour differs.
 
+Update 2026-12-21 (declarative component composition, §23):
+new UI components are buildable from existing primitives as
+ontology data, with no renderer code change. §23 is
+**implemented in rustyfeed 0.4.0** (propose/approve lifecycle,
+gate slot validation, primitive renderer, seeded built-ins
+`x-rustyfeed:PriceCard` / `x-rustyfeed:MatchResult`), except
+its design-only parts (§23.14: signing of definitions,
+community registry, promotion to core).
+
 ## 1. Idea
 
 rustyfeed's −1 feed is built by an **agent working under a guideline**:
@@ -170,7 +179,10 @@ best-effort rendered. Extension components (`x-<vendor>:` types,
 a declared fallback rendering, and a renderer that does not know
 one degrades to that fallback — never to a blank, a crash, or
 silently dropped trust labels. rustyfeed 0.3.0 implements the
-strict core only; extension components are design (§15).
+strict core only; native extension components remain design
+(§15), while declarative composite components — new
+components composed from closed primitives as ontology data,
+carried on a core item type — are implemented in 0.4.0 (§23).
 
 ### 4.3 Item fields (core)
 
@@ -346,12 +358,17 @@ MCP-shaped, mirroring rustyhome's agent API:
 
 - **Tools** (model): `feed.validate_item`, `feed.publish_item`,
   `feed.update_item`, `feed.retract_item`, `feed.search_existing`,
-  `feed.publish_skeleton`. One narrow publish tool; no generic
+  `feed.publish_skeleton`, `feed.propose_component`,
+  `feed.list_components` (composite definitions, §23 — proposal
+  only; approval is the user's, never the agent's). One narrow
+  publish tool; no generic
   write/run/fetch-anything. JSON Schema in/out, `structuredContent`,
   structured errors. Annotations (`readOnlyHint` etc.) are hints,
   not security proof.
 - **Resources** (app/user): `guideline://{id}/{version}`,
-  `schema://feed-item/v1`, `catalog://feed/v1`, user preferences
+  `schema://feed-item/v1`, `catalog://feed/v1`,
+  `components://registry`, `capabilities://renderer` (§23.9),
+  user preferences
   (followed concepts, mutes, weights), recent-item index for dedupe.
 - **Prompts** (user): `build_feed`, `refresh_topic`,
   `explain_guideline`.
@@ -428,7 +445,9 @@ rotation must exist before remote publishing is enabled.
 - [`docs/spec/examples/`](spec/examples/) — mikroblog post, agent
   digest with evidence, claim with assessment, guideline, skeleton,
   component-registry entry, renderer capability advertisement,
-  extension component with fallback.
+  extension component with fallback, composite component
+  definitions (PriceCard, MatchResult) and an item using one
+  (§23).
 - Validator sketch: stage 1 = any JSON Schema 2020-12 validator over
   the schema; stage 2 = the policy checks in §9 implemented natively
   (SHACL severities: violation=reject, warning=label/demote,
@@ -513,6 +532,13 @@ entry:
   emit extensions only when the target renderer advertises them
   (§16) **or** the element carries its fallback inline, so an
   older renderer still shows something truthful.
+- The authorable form of an extension is the declarative
+  composite (§23, implemented in 0.4.0): instead of a schema +
+  fallback mapping for renderer-native code, the definition
+  carries typed slots and template/fallback node trees over
+  closed primitives, so no renderer code change is needed.
+  It is proposed by an agent and approved by the user (§23.8);
+  until approved it renders via the item fallback (§23.7).
 
 ### 15.3 Fallback rendering — degrade, never break
 
@@ -572,6 +598,9 @@ HTTP), never inferred from a user-agent string.
   full typed form in the store; capability filtering happens
   at presentation/skeleton time, so upgrading a renderer
   unlocks richer rendering of the same feed.
+- Composite components extend the advertisement with
+  primitives, composition limits and approved definition
+  name+version pairs (`capabilities://renderer`, §23.9).
 
 ## 17. Meaning vs presentation
 
@@ -685,7 +714,10 @@ skip to look cleaner.
 Mandatory label vocabulary (closed set, extensible only via
 §22): `ai-generated`, `ai-summarised`, `single-source`,
 `stale`, `opinion`, `advice`, `sponsored`, `unsigned`,
-`quarantined-released`, `corrected`, `retracted`. Each label
+`quarantined-released`, `corrected`, `retracted`,
+`component-fallback` (gate-issued when an item's composite
+definition is unknown/unapproved and its item fallback is
+rendered instead, §23.6). Each label
 is an assertion with issuer (gate, agent, source) and reason,
 in the ATProto sense (§2): labels are statements *about* an
 element, never edits to it, and a renderer must not let an
@@ -716,7 +748,8 @@ of the spec deliverable; claiming a level means passing it.
   (§16), quota/rate-limit compliance without gate rejection
   as the normal path.
 - **A3 — Extension producer**: A2 + extension components with
-  declared fallback and examples (§15.2).
+  declared fallback and examples (§15.2); for composites,
+  proposing definitions and using approved ones per §23.13.
 
 **Renderer** (presents a feed):
 - **R1 — Core renderer**: renders the core catalog, fallback
@@ -726,7 +759,9 @@ of the spec deliverable; claiming a level means passing it.
   (§16), user presentation preferences outranking hints
   (§17), maintained-state diffs/staleness (§19).
 - **R3 — Extension renderer**: R2 + named extension
-  components, still degrading unknown ones per §15.3.
+  components, still degrading unknown ones per §15.3; for
+  composites, the closed primitive catalog and §23.7 ladder
+  per §23.13.
 
 **Gate/host** (stores, validates, serves a feed):
 - **G1 — Validating host**: stage-1+2 gate (§9), quarantine,
@@ -747,7 +782,7 @@ Openness needs a process, or extensions become fragmentation.
   claim `x-<vendor>:` by registering the prefix, a contact,
   and their component definitions in the public registry
   (a directory in the spec repo until a standalone home is
-  chosen, §23). First claim wins; prefixes are never
+  chosen, §24). First claim wins; prefixes are never
   reassigned.
 - **Stability**: a published component definition is
   immutable in meaning. Additive optional fields may be added
@@ -771,11 +806,586 @@ Openness needs a process, or extensions become fragmentation.
   invalid is major and needs a new `schemaVersion`.
 - **Licence intent**: the specification text, ontology,
   schemas and examples are meant to be open for anyone to
-  implement (licence choice itself is §23.7); conformance
+  implement (licence choice itself is §24.7); conformance
   claims (§21) are the only gate on using the name.
 
 
-## 23. Open decisions for Adam
+## 23. Declarative component composition — new components as ontology data
+
+Status: **implemented in rustyfeed 0.4.0** (definition
+validation, proposal/approval lifecycle, gate slot validation,
+primitive renderer, seeded built-ins, registry/capability
+resources), except the design-only parts listed in §23.14
+(signing of definitions, community registry, promotion to
+core). This section is the concrete form of the
+extension mechanism sketched in §15.2/§22: §15.1 describes a
+renderer-implemented component in a catalog; this section
+defines an **authorable** component that any agent can propose
+as pure ontology data.
+
+### 23.1 Rationale
+
+The owner requirement (2026-12-21): *new UI components must be
+buildable from existing components as ontology information,
+without renderer code changes.* A price card, a match result,
+a departure board — the agent should not need a new app
+release, and the renderer should not need to trust agent code.
+
+So a composite component is **data**: a named, versioned
+definition whose template is a bounded tree of closed,
+renderer-implemented primitives (§23.2), bound to typed slots
+(§23.4). The renderer already knows how to draw every
+primitive; a new component is only a new arrangement of them,
+plus a mandatory fallback arrangement. This keeps the §17
+split intact — the definition says what the element *means*
+and how its parts group; the renderer still owns pixels,
+theme, typography and platform idioms, and may reflow the
+arrangement (a `row` wraps or stacks on a narrow screen, a
+`stack` degrades to a `column`) without violating the spec.
+
+Composites are not new item types. An item using one keeps a
+core `$type` (typically `rf:Card`) and all core fields —
+provenance, evidence, labels, expiry, actions (§23.6) — so
+trust machinery (§20) applies unchanged, and a renderer that
+knows nothing about composites still shows the item's
+declared fallback (§23.7).
+
+### 23.2 Primitives (closed catalog)
+
+The primitive set is closed and renderer-implemented. A
+definition cannot invent a primitive, and an unknown `kind`
+is rejected at proposal time, never best-effort rendered.
+Every node is `{"kind": …}` plus only the fields listed for
+that kind; unknown fields are rejected (§23.5).
+
+| Kind | Fields (besides `kind`) | Meaning |
+| --- | --- | --- |
+| `text` | `bind` xor `value`, `prefix`?, `suffix`?, `style`? | a line of plain text |
+| `heading` | `bind` xor `value`, `prefix`?, `suffix`? | prominent title text |
+| `badge` | `bind` xor `value`, `prefix`?, `suffix`? | short status chip (e.g. `-19%`, `78'`) |
+| `divider` | — | horizontal separator |
+| `keyValue` | `label`, `bind` xor `value` | labelled fact row (`label` is a required literal string) |
+| `progress` | `label`?, `bind` xor `value`, `max`? | proportion bar: `value`/`max`, clamped to 0–1 (`max` defaults to 1 when value ≤1, else 100) |
+| `checklist` | `bind` | checklist rows from a `checklist` slot (≤20 entries) |
+| `image` | `bind` xor `value`, `alt`? xor `altBind`? | image from an **https** URL only, with alt text; subject to the user's images setting (§16/§17) |
+| `action` | `label`, `action` | a typed action offer (§18) with a literal `label` |
+| `chartLite` | `label`?, `bind` | small chart over a `series` slot (≤32 points) |
+| `row` | `children` | children side by side (renderer may wrap/stack) |
+| `column` | `children` | children top to bottom |
+| `stack` | `children` | children layered, later over earlier (renderer may degrade to `column`) |
+
+Leaf rules, all kinds:
+
+- Where a kind takes `bind`/`value`, exactly one of them:
+  `bind` is a binding (§23.4), `value` a literal of the
+  kind's expected type — never both, never neither.
+  `checklist` and `chartLite` are bind-only (their data
+  always comes from a slot); `divider` takes neither;
+  containers take a nonempty `children` array.
+- `style` exists only on `text`, from the closed set
+  `normal|muted|accent|error` (default `normal`).
+  `prefix`/`suffix` exist only on `text`/`heading`/`badge`,
+  as literal strings shown around the bound/literal text
+  (suppressed when the bound value is absent/empty). There
+  is no field for colour, font, size, spacing or
+  coordinates (§17).
+- An `action` node's `action` comes from the closed action
+  catalog (§10/§18: `openSource`, `save`, `dismiss`,
+  `muteSource`, `muteTopic`, `whyShown`, `report`) and its
+  `label` is a literal string — a definition cannot invent
+  an action, a URL or a callback. `source-write` actions
+  (`vote`, `rsvp`) are not available to composites.
+- An `image` URL must be `https:`; any other scheme is
+  rejected. `alt` (literal) or `altBind` (binding) gives
+  the accessible text. Images remain optional/off by user
+  setting — the node degrades to its alt text, the rest of
+  the component still renders.
+
+### 23.3 Component definition shape
+
+A composite definition is one ontology object:
+
+```jsonc
+{
+  "$type": "rf:ComponentDefinition",
+  "id": "urn:rf:component:x-rustyfeed:PriceCard:1",
+  "name": "x-rustyfeed:PriceCard",   // x-<vendor>:<Name>, §22 namespaces
+  "version": 1,                       // immutable per name+version, §23.10
+  "title": "Price card",
+  "description": "A product/offer price with optional discount, …",
+  "slots": [                          // typed inputs, §23.4 (≤24)
+    {"name": "product", "type": "string", "required": true},
+    {"name": "price", "type": "string", "required": true},
+    {"name": "history", "type": "series", "required": false}
+  ],
+  "template": { /* node tree, §23.2 */ },
+  "fallback": { /* node tree, REQUIRED, §23.7 */ },
+  "labels": ["price"],
+  "sample": { /* slot values, validated like item data */ },
+  "provenance": {}
+}
+```
+
+- `name` matches `(rf|x-<vendor>):<Name>` with a
+  capitalised local name. Agent-proposed composites use
+  their vendor namespace `x-<vendor>:` (§15.2/§22); `rf:`
+  is reserved for core/promoted components. Even the
+  built-ins are `x-rustyfeed:PriceCard` and
+  `x-rustyfeed:MatchResult` (§23.8). `version` is an
+  integer 1–999; `id` is a nonempty, whitespace-free
+  identifier (a `urn:…` by convention).
+- Required fields: `$type`, `id`, `name`, `version`,
+  `title`, `template`, `fallback`. `description`, `slots`
+  (default none), `labels`, `sample` and `provenance` are
+  optional; unknown fields are rejected, except
+  underscore-prefixed extensions, which are preserved and
+  ignored (§13).
+- `title`/`description` are human-facing: they are what the
+  user reads in Review before approving (§23.8), so they
+  must describe what the component shows, in plain words.
+- `fallback` is a second, simpler node tree and is
+  **required**: a definition without one is rejected at
+  proposal. No fallback, no component (§15.3).
+- `sample`, when present, is slot data validated exactly
+  as item data (§23.6) — required slots present, types
+  checked. It exists so Review can preview the component,
+  and so other implementers have a test vector, without a
+  real item. Proposals should always carry one.
+- `labels` is an array of plain-text strings (≤16, e.g.
+  `["price"]`, `["sport"]`) shown in Review and the
+  registry listing; `provenance` is an object recording
+  who proposed the definition (agent id, signature status
+  where known — the §5 shape family). Both travel with the
+  definition (§23.11); script/code-shaped keys inside
+  `provenance` are rejected like anywhere else (§23.5).
+- A composite definition is distinguished from a §15.1
+  catalog entry by carrying `name`+`version`+`template`
+  instead of `component`+`registry`+`schema`. Once approved,
+  a composite is listed in the registry alongside core
+  components (§23.9); it does not become a core component.
+
+Full examples:
+[`component-definition-price-card.json`](spec/examples/component-definition-price-card.json),
+[`component-definition-match-result.json`](spec/examples/component-definition-match-result.json).
+
+### 23.4 Slots and bindings
+
+Slots are the component's typed inputs. Each slot is
+`{"name", "type", "required"}` with `type` from the closed
+set `string|number|boolean|series|checklist|url`:
+
+| Slot type | Data value | May bind to |
+| --- | --- | --- |
+| `string` | plain-text string ≤1000 chars | `text`, `heading`, `badge`, `keyValue`, `image`/`altBind` |
+| `number` | finite JSON number | `progress`; also text-like kinds, rendered as text (e.g. a score) |
+| `boolean` | `true`/`false` | text-like kinds, rendered as text |
+| `series` | array of ≤32 finite numbers | `chartLite` |
+| `checklist` | array of ≤20 entries, each a string ≤500 chars or `{"label", "done"?}` | `checklist` |
+| `url` | https URL string ≤2048 chars | `image`; also text-like kinds, rendered as text |
+
+A leaf's `bind` is a **binding name only**, one of:
+
+- `"slotName"` — a slot declared in this definition
+  (identifier, ≤64 chars); or
+- `"$item.<field>"` — a field of the item using the
+  component, e.g. `"$item.headline"`, `"$item.abstract"`
+  (dot-separated identifier path into the item object;
+  core fields are the intended targets).
+
+Nothing else is a binding: no indexing, no arithmetic, no
+conditionals, no string templates, no other `$…` forms. A
+binding to an undeclared slot, or a slot whose type the
+kind cannot present (e.g. `chartLite` bound to a `string`
+slot), is rejected at proposal time — the template is
+fully checked against the slot declarations before a human
+ever sees it in Review. `$item.…` binds resolve against
+the item at render time; a missing field resolves empty.
+
+Optional-slot semantics: if item data omits an optional
+slot (or gives `null`, which counts as absent), nodes
+bound to it resolve empty — empty text (prefix/suffix
+suppressed), empty checklist/chart, progress 0, image alt
+text. There is no conditional logic — presence is the
+only switch, so templates should put optional content in
+nodes that read fine when empty. Required slots must be
+present in `sample` (when given) and in every item's
+`data` for an approved definition (§23.6).
+
+### 23.5 Bounds and safety — data, not code
+
+A definition is inert data. It contains no scripts, code,
+expressions, HTML/CSS or URLs to fetch (image URLs are
+rendered under the images setting, never executed or
+prefetched as code). The only iteration is the renderer
+walking a bounded tree and bounded typed arrays
+(`checklist`, `chartLite`); the only choice is
+optional-slot presence (§23.4). Every limit is enforced by
+the gate at proposal time and again for item data:
+
+| Bound | Limit |
+| --- | --- |
+| Tree depth (root = 1), template and fallback each | ≤6 |
+| Nodes, template + fallback combined | ≤64 |
+| Children per container | ≤16 |
+| Slots per definition | ≤24 |
+| Definition strings (title, labels, literals, prefix/suffix, …) | ≤500 chars |
+| Data `string` slot values | ≤1000 chars (checklist labels ≤500, `url` ≤2048) |
+| `series` points | ≤32 |
+| `checklist` entries | ≤20 |
+
+All strings are plain text: HTML markup is rejected
+wherever it appears. Rejection, not truncation: exceeding
+a bound, an unknown `kind`/`style`/action/slot type, an
+unknown field in the definition or node tree
+(underscore-prefixed extensions excepted at definition top
+level and in item `data`, §13), a non-https image/url, or
+a binding that does not resolve (§23.4) makes the proposal
+invalid with a structured, retryable error (§9) so the
+proposing agent can fix it. Item `data` is size-bounded
+even before its definition is known, so an unknown
+component cannot smuggle an unbounded payload past the
+gate on fallback text alone. A definition that passes is
+safe to render on old hardware by construction: worst-case
+work is known before approval, which is what makes
+user approval (§23.8) a meaningful, reviewable decision
+rather than a leap of faith.
+
+### 23.6 Using a composite in an item; gate behaviour
+
+An item opts into a composite with a top-level `component`
+object; everything else about the item is unchanged core
+ontology:
+
+```jsonc
+{
+  "$type": "rf:Card",
+  "id": "urn:rf:item:price-headphones-2026-12-21",
+  "headline": "Example headphones — 1 299 zł",
+  /* …core fields: provenance, evidence, expiry, actions… */
+  "component": {
+    "definition": "x-rustyfeed:PriceCard",
+    "version": 1,
+    "data": {"product": "Example headphones", "price": "1 299 zł",
+             "discount": "-19%", "shop": "example.org"},
+    "fallback": {"headline": "Example headphones — 1 299 zł",
+                 "text": "Price dropped from 1 599 zł at example.org."}
+  }
+}
+```
+
+`component.fallback` (`headline`/`text`, at least one
+nonempty) is what renders when the definition is unknown
+or unapproved. Agents should include it on every item that
+uses a component — the same item may reach a renderer or
+device where the definition is not approved, and it must
+still render truthfully there (§15.3) — and the gate
+**requires** it in exactly that case (below). The JSON
+Schema ([`feed-item.schema.json`](spec/feed-item.schema.json))
+carries the optional `component` property with this shape
+(`definition`+`version` required, `data`/`fallback` as
+above); slot-level checking is stage-2 gate work, since
+the schema cannot know a definition's slots.
+
+Gate behaviour for an item with `component`:
+
+- **Definition approved** (exact `name`+`version`): `data`
+  is validated against the definition's slots — required
+  slots present (non-`null`), every value of the declared
+  type and within §23.5 bounds, no undeclared data keys
+  (underscore-prefixed extensions excepted). Invalid data
+  is rejected with a structured error (the agent can
+  correct and republish); it is never silently rendered
+  via fallback, which would hide agent bugs.
+- **Definition unknown or unapproved** (never proposed,
+  still in Review, or rejected/disabled): the item may
+  still publish if it passes the ordinary gate, provided
+  it carries fallback text; it renders that fallback and
+  carries the gate-issued label `component-fallback`
+  (§20). The item is not quarantined merely for
+  referencing an unapproved definition, and referencing
+  one never approves it.
+- **Unknown/unapproved and no fallback text**: rejected.
+  No fallback, no publication (§15.3) — an item whose
+  component nobody here has approved must still say
+  something truthful in plain text.
+
+Example item:
+[`item-with-component.json`](spec/examples/item-with-component.json).
+
+### 23.7 Fallback ladder interaction
+
+Composites slot into the §15.3 ladder; they do not replace
+it. For an item with `component`, the renderer applies, in
+order:
+
+1. **Template** — definition approved locally and the
+   renderer supports every primitive the template uses:
+   render `template` bound to `data`.
+2. **Definition fallback tree** — definition approved but
+   its template cannot resolve/render here (structural
+   mismatch, or a renderer lacking a primitive/capability
+   the template needs; images off is *not* this case —
+   that only degrades the image node to alt text): render
+   the definition's `fallback` tree, bound to the same
+   `data`.
+3. **Item fallback** — definition unknown/unapproved on
+   this device/renderer: render the item's
+   `component.fallback` text as a generic card, labelled
+   `component-fallback`.
+4. **Generic card / text line** — §15.3 rungs 3–4 from core
+   fields (headline, abstract/text, source, time, labels),
+   if even the item fallback cannot render.
+
+At every rung: trust labels, provenance/`whyShown`
+affordance and expiry are preserved (§20, §23.11); actions
+shrink to the intersection the rung supports; the item is
+never silently dropped and never rendered as raw JSON.
+
+### 23.8 Proposal, approval, lifecycle
+
+Definitions enter the system only as **proposals**; approval
+is always a human decision:
+
+1. **Propose.** An agent proposes a definition via the
+   `feed.propose_component` tool (§10), or a definition
+   arrives as an `rf:ComponentDefinition` entry in an
+   imported `.rf.json` bundle (§11). The gate validates
+   shape, bounds, bindings and sample (§23.4/§23.5);
+   invalid proposals are rejected with structured errors.
+2. **Quarantine.** A valid proposal lands in
+   proposed/quarantine state, visible in the Review queue
+   with its title, description, labels, proposer and a
+   preview rendered from `sample` (fallback tree if the
+   template cannot resolve).
+   **Definitions are never auto-approved** — the guideline
+   approval mode (§8/§9, including auto+quarantine) governs
+   items, not components. An agent cannot approve its own
+   definition, and publishing items that use it does not
+   approve it (§23.6).
+3. **Approve or reject.** The user approves or rejects in
+   Review. Approval is per exact `name`+`version` (§23.10)
+   and takes effect for rendering and for the capability
+   advertisement (§23.9). Rejected definitions behave as
+   unknown for gate/rendering purposes (§23.6/§23.7).
+   The user can also **disable an approved definition**
+   (reject it after approval): its items drop to the
+   item-fallback rung from then on, labelled
+   `component-fallback`. Proposals and decisions are
+   audited (§9).
+
+The two built-ins, `x-rustyfeed:PriceCard` v1 and
+`x-rustyfeed:MatchResult` v1, are seeded approved with the
+app — the one exception to proposal-first, since they ship
+as part of the renderer itself and are listed like any
+approved definition. Seeding never resurrects a definition
+the user rejected: a rejected built-in stays rejected.
+Everything else, including definitions imported from a
+bundle shared by someone else, starts as a proposal on
+the receiving device: **importing is proposing, never
+approving** (§23.10).
+
+### 23.9 Capability negotiation
+
+§16 negotiation extends to composites. The renderer
+advertises, via the `capabilities://renderer` resource, the
+primitives it implements, the limits it enforces, and the
+definitions it has approved; the agent lists definitions
+and their state via `feed.list_components` and the
+`components://registry` resource:
+
+```jsonc
+{
+  "primitives": ["text", "heading", "badge", "divider", "keyValue",
+                 "progress", "checklist", "image", "action",
+                 "chartLite", "row", "column", "stack"],
+  "maxDepth": 6, "maxNodes": 64, "maxChildren": 16, "maxSlots": 24,
+  "slotTypes": ["string", "number", "boolean", "series",
+                "checklist", "url"],
+  "actions": ["openSource", "save", "dismiss", "muteSource",
+              "muteTopic", "whyShown", "report"],
+  "approvedComponents": [
+    {"name": "x-rustyfeed:PriceCard", "version": 1, "title": "Price card"},
+    {"name": "x-rustyfeed:MatchResult", "version": 1, "title": "Match result"}
+  ],
+  "approvedComponentNames": ["x-rustyfeed:PriceCard",
+                             "x-rustyfeed:MatchResult"]
+}
+```
+
+`feed.list_components` / `components://registry` list
+approved and proposed definitions with name, version,
+title, description, status, labels, slots, sample and
+proposer; approved entries also carry the full definition,
+so an agent can reuse one exactly. (The §16
+`rf:RendererCapabilities` advertisement remains the general
+form; `capabilities://renderer` is the composition-focused
+resource above.)
+
+An agent building for this renderer should use approved
+definitions (exact name+version) when it wants the rich
+rendering, propose new definitions ahead of using them
+(§23.8), and include the item fallback (§23.6) —
+capabilities describe this renderer today, not every
+renderer the stored feed may meet (§16). A definition whose
+template uses a primitive the renderer does not advertise
+is still proposable; it renders via its fallback tree
+(§23.7 rung 2) until the renderer catches up.
+
+### 23.10 Versioning, sharing, promotion to core
+
+- **Immutable per name+version.** Once proposed, a
+  `name`+`version` pair's content never changes:
+  re-proposing a name+version that is already proposed or
+  approved is rejected as a duplicate — change means
+  `version`+1, proposed and approved afresh. (A previously
+  *rejected* name+version may be re-proposed, replacing
+  the rejected entry and going through Review again.)
+  Items pin the exact version they were published
+  against; approving v2 does not re-render v1 items
+  through v2, and v1 stays renderable while approved
+  (stored feeds must not rot, §22).
+- **Sharing.** A definition is plain JSON and travels in
+  `.rf.json` bundles (§11); an approved definition can be
+  retrieved in full via `feed.list_components` (§23.9) to
+  share it. On the
+  receiving device it enters as a proposal (§23.8): the
+  recipient's Review approval is what makes it render
+  richly there, regardless of its state on the sender's
+  device. Until then, items using it render their item
+  fallback, labelled `component-fallback`.
+- **Promotion to core** follows §22: a composite used by
+  multiple independent agents/renderers, with a stable
+  definition and test cases (its `sample` is the first),
+  may be proposed for the next core catalog version, copied
+  into `rf:` with a mapping from the `x-<vendor>:` name,
+  which keeps working via alias/fallback. Promotion is a
+  spec-governance process, design-only in 0.4.0 (§23.14) —
+  no definition is promoted automatically by popularity,
+  and approval on one device says nothing about core status.
+
+### 23.11 Labels, provenance, meaning vs presentation
+
+- **Labels survive composition.** Item labels (§20 —
+  `ai-generated`, `single-source`, `sponsored`, …) are
+  rendered with the composite exactly as with a core card,
+  on the template rung and on every fallback rung; a
+  template has no node kind that can hide, move or restyle
+  them away, and gate-issued labels (including
+  `component-fallback`) cannot be removed by agent or
+  definition. The definition's own labels (§23.3) likewise
+  stay attached to it in Review and in the registry
+  listing.
+- **Provenance survives composition.** The item's
+  provenance (§5) and `whyShown` record are reachable from
+  a composite-rendered item in one interaction, as from any
+  element (§20); the definition's own provenance (who
+  proposed it) is shown in Review/registry. A composite
+  never makes agent content look like source-author content
+  (§3/§17): agent voice stays distinct at every rung.
+- **Meaning vs presentation (§17) applies inside the
+  template.** Slots and grouping carry meaning; `style` is
+  the only presentation hint and only from
+  `normal|muted|accent|error`. No colours, fonts, sizes,
+  coordinates, animation or HTML — the schema/gate rejects
+  them because there is no field to put them in. Renderer
+  layout, theme and user preferences (density, images,
+  motion, text size) outrank the template's arrangement.
+
+### 23.12 Worked example: PriceCard
+
+`x-rustyfeed:PriceCard` v1 (full definition:
+[`component-definition-price-card.json`](spec/examples/component-definition-price-card.json) —
+the seeded built-in, verbatim) declares slots `product`/
+`price` (required strings), `oldPrice`/`discount`/`shop`
+(optional strings) and `history` (optional series). Its
+template is a `column`: heading bound to `product`, a `row`
+of discount `badge`, accent `price` text and muted
+parenthesised `oldPrice`, a `chartLite` labelled “Price
+history” over `history`, a `keyValue` “Shop” row, and an
+`openSource` action labelled “Open source”. Its fallback
+tree is simpler and leans on the item itself: heading bound
+to `$item.headline`, `price` with a “Price: ” prefix, muted
+`$item.abstract`.
+
+The item in
+[`item-with-component.json`](spec/examples/item-with-component.json)
+uses it with data `{product: "Example headphones", price:
+"1 299 zł", oldPrice: "1 599 zł", discount: "-19%",
+history: [1599, 1499, 1399, 1299], shop: "example.org"}`
+and item fallback headline/text. On a device where
+PriceCard v1 is approved (it is seeded approved), the gate
+validates the data against the slots and the renderer
+draws the template; omit `history` and the chart resolves
+empty (§23.4). On a device where the definition is
+unknown, the same item renders “Price dropped from
+1 599 zł at example.org.” labelled `component-fallback`,
+with its evidence, provenance, `whyShown` and actions
+intact. No renderer release was needed to add this
+component — only the definition, and the user's approval
+of it.
+
+`x-rustyfeed:MatchResult` v1
+([`component-definition-match-result.json`](spec/examples/component-definition-match-result.json),
+also verbatim built-in) shows the numeric side: required
+`homeTeam`/`awayTeam` strings, `homeScore`/`awayScore`
+numbers bound into headings, optional `minute` badge,
+optional `possession` number driving `progress` with
+`max: 100`, optional `scorers` checklist of
+`{label, done}` entries.
+
+### 23.13 Conformance additions
+
+Extending §21; claiming a level with composites means
+passing the corresponding cases in the public test suite
+(definition validation, bounds, binding checks, gate slot
+validation, fallback rungs, label preservation):
+
+- **Agent A3** (§21 extension producer): proposes
+  definitions only via `feed.propose_component`/bundle,
+  with fallback tree and valid `sample`; uses approved
+  name+version pairs from capability negotiation (§23.9);
+  includes `component.fallback` text (required whenever
+  the definition is not approved on the target); treats
+  unknown/unapproved rendering (fallback + label) as a
+  normal outcome, not an error to retry around.
+- **Renderer R3** (§21 extension renderer): implements the
+  closed primitive catalog within §23.5 bounds, renders
+  approved composites from their templates, degrades per
+  §23.7, advertises primitives/limits/approved components
+  (§23.9), and preserves labels/provenance/`whyShown` at
+  every rung. A renderer below R3 still renders composite
+  items via the item fallback — that is R1 behaviour, not
+  a failure.
+- **Gate/host** (composite duties, on top of G1):
+  validates definitions (shape, bounds, bindings, sample)
+  and item data against slots; never
+  auto-approves a definition; keeps proposed/approved/
+  rejected state per name+version; serves
+  `feed.list_components`, `components://registry` and
+  `capabilities://renderer`; audits proposals, approvals,
+  rejections and disabling.
+
+rustyfeed 0.4.0 implements the R3 renderer and gate
+behaviour above for composites on top of its §21 position;
+the agent side is
+the same MCP-shaped local interface (§10).
+
+### 23.14 Implemented vs design-only
+
+| Piece | State |
+| --- | --- |
+| Definition shape, primitives, slots/bindings, bounds (§23.2–§23.5) | implemented in 0.4.0 |
+| Item `component` use, gate slot validation, fallback + `component-fallback` label (§23.6–§23.7) | implemented in 0.4.0 |
+| `feed.propose_component`, Review approval (never auto), reject/disable, bundle import of definitions (§23.8) | implemented in 0.4.0 |
+| Seeded approved `x-rustyfeed:PriceCard` / `x-rustyfeed:MatchResult` v1 | implemented in 0.4.0 |
+| `feed.list_components`, `components://registry`, `capabilities://renderer` (§23.9) | implemented in 0.4.0 |
+| Signing of definitions (Tier 1/2, §12, applied to definition digests) | design only — definitions are unsigned (Tier 0), provenance-labelled |
+| Community/public registry, vendor-prefix claiming (§22) | design only — registry is local to the device |
+| Promotion of a composite to core `rf:` (§23.10) | design only — governance process, no tooling |
+| Nested composites (a composite node inside a template), conditional visibility beyond optional-slot presence | design only — primitive catalog is closed in 0.4.0 |
+| Cross-device sync of approvals | design only — approval is per device |
+
+## 24. Open decisions for Adam
 
 1. **Name/namespace**: `rf:` + `trueseat.github.io/rustyfeed/ns/v1#`,
    or a standalone spec name/repo (e.g. “OpenFeed Ontology”) so other

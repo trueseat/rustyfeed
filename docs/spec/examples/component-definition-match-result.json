@@ -1,0 +1,134 @@
+{
+  "$type": "rf:ComponentDefinition",
+  "id": "urn:rf:component:x-rustyfeed:MatchResult:1",
+  "name": "x-rustyfeed:MatchResult",
+  "version": 1,
+  "title": "Match result",
+  "description": "Two teams, score, optional minute, possession and scorers.",
+  "slots": [
+    {
+      "name": "homeTeam",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "awayTeam",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "homeScore",
+      "type": "number",
+      "required": true
+    },
+    {
+      "name": "awayScore",
+      "type": "number",
+      "required": true
+    },
+    {
+      "name": "minute",
+      "type": "string",
+      "required": false
+    },
+    {
+      "name": "possession",
+      "type": "number",
+      "required": false
+    },
+    {
+      "name": "scorers",
+      "type": "checklist",
+      "required": false
+    }
+  ],
+  "template": {
+    "kind": "column",
+    "children": [
+      {
+        "kind": "row",
+        "children": [
+          {
+            "kind": "heading",
+            "bind": "homeTeam"
+          },
+          {
+            "kind": "heading",
+            "bind": "homeScore"
+          },
+          {
+            "kind": "text",
+            "value": ":",
+            "style": "muted"
+          },
+          {
+            "kind": "heading",
+            "bind": "awayScore"
+          },
+          {
+            "kind": "heading",
+            "bind": "awayTeam"
+          }
+        ]
+      },
+      {
+        "kind": "badge",
+        "bind": "minute"
+      },
+      {
+        "kind": "progress",
+        "label": "Home possession %",
+        "bind": "possession",
+        "max": 100
+      },
+      {
+        "kind": "checklist",
+        "bind": "scorers"
+      }
+    ]
+  },
+  "fallback": {
+    "kind": "column",
+    "children": [
+      {
+        "kind": "heading",
+        "bind": "$item.headline"
+      },
+      {
+        "kind": "keyValue",
+        "label": "Home",
+        "bind": "homeTeam"
+      },
+      {
+        "kind": "keyValue",
+        "label": "Away",
+        "bind": "awayTeam"
+      }
+    ]
+  },
+  "labels": [
+    "sport"
+  ],
+  "sample": {
+    "homeTeam": "Legia",
+    "awayTeam": "Lech",
+    "homeScore": 2,
+    "awayScore": 1,
+    "minute": "78'",
+    "possession": 57,
+    "scorers": [
+      {
+        "label": "Home striker 23'",
+        "done": true
+      },
+      {
+        "label": "Away winger 51'",
+        "done": true
+      },
+      {
+        "label": "Home captain 78'",
+        "done": true
+      }
+    ]
+  }
+}

@@ -181,3 +181,43 @@ with swipe-left-to-close on the panel (chip rows excluded).
 - Not device-verified yet: GPUI surface in the overlay window
   (scroll/chips/swipe-close), settings IME, surface swap
   panel<->settings, agent IPC from another app.
+
+## 0.4.0: declarative composite components
+
+New UI components no longer need an app update: a component
+is ontology data (docs/FEED-SPEC.md §23). A definition
+(`rf:ComponentDefinition`, e.g. `x-acme:PriceCard` v1)
+declares typed slots and a template tree over closed,
+renderer-implemented primitives (text, heading, badge,
+divider, keyValue, progress, checklist, image, action,
+chartLite, row, column, stack), plus a mandatory fallback
+tree and sample data for the Review preview. No scripts, code or expressions; depth/
+node/children/slot/string/series/checklist bounds are
+enforced, unknown fields are rejected, images are https
+only, actions come from the closed action catalog.
+
+- An agent proposes a definition via `feed.propose_component`
+  or an `.rf.json` bundle entry; it lands in Review as
+  proposed/quarantine and is **never auto-approved** — the
+  user approves the exact name+version (definitions are
+  immutable per name+version; a change is a new version).
+  The user can also reject a proposal or disable an
+  approved definition. Importing a shared definition is
+  proposing it on this device, not approving it.
+- Built in and seeded approved: `x-rustyfeed:PriceCard` and
+  `x-rustyfeed:MatchResult` (both v1).
+- An item uses a component via a top-level `component`
+  object (`definition`, `version`, `data`, `fallback`
+  headline/text) on an otherwise ordinary core item.
+  Approved definition: the gate validates `data` against
+  the slots and the template renders (definition fallback
+  tree if the template cannot resolve). Unknown or
+  unapproved definition: the item renders its fallback
+  text, labelled `component-fallback`, and is rejected if
+  it carries no fallback text. Labels, provenance and
+  why-shown are preserved on every rendering path.
+- Agents discover state via `feed.list_components`,
+  `components://registry` and `capabilities://renderer`
+  (primitives, limits, approved components).
+- Design-only for now: signing of definitions, a community
+  registry, promotion to core (FEED-SPEC §23.14).
