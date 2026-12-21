@@ -59,10 +59,10 @@ public final class WykopApi {
             String content = FeedParser.cleanText(JsonMini.asString(e.get("content")));
             int id = JsonMini.asInt(e.get("id"));
             if (id <= 0) continue;
-            boolean isEntry = !content.isEmpty() || e.containsKey("content");
+            boolean isMikroPost = !content.isEmpty() || e.containsKey("content");
             String title, link, summary;
             FeedItem.Category category;
-            if (isEntry) {
+            if (isMikroPost) {
                 title = content;
                 if (title.length() > 140) title = title.substring(0, 140).trim() + "…";
                 if (title.isEmpty()) title = "Wpis na mikroblogu";
@@ -109,7 +109,7 @@ public final class WykopApi {
                 if (photo != null) image = JsonMini.asString(photo.get("url"));
             }
             String label = sourceLabel;
-            if (isEntry && !tags.isEmpty() && sourceLabel.equals("Wykop mikroblog")) {
+            if (isMikroPost && !tags.isEmpty() && sourceLabel.equals("Wykop mikroblog")) {
                 label = "Wykop mikroblog #" + tags.get(0);
             }
             out.add(new FeedItem(String.valueOf(id), title, link, label, summary,
