@@ -1,0 +1,17 @@
+{
+  "documents": [
+    {
+      "id": "https://feed.example.com/adam/main.jsonld",
+      "title": "Adam — technologia",
+      "href": "https://feed.example.com/adam/main.jsonld",
+      "auth": ["bearer"],
+      "signing": "dsse"
+    },
+    {
+      "id": "https://feed.example.com/public/open.jsonld",
+      "title": "Public example feed",
+      "href": "https://feed.example.com/public/open.jsonld",
+      "auth": []
+    }
+  ]
+}

@@ -32,6 +32,14 @@ gate slot validation, primitive renderer, seeded built-ins
 its design-only parts (§23.14: signing of definitions,
 community registry, promotion to core).
 
+Update 2026-12-21 (extension endpoint protocol, §24): design
+for a shared JSON-LD feed document maintained by an extension
+endpoint and read/gate-validated/rendered by the client —
+document shape, discovery, fetch/auth/signing, trust and
+quarantine, privacy disclosure, action companion endpoint,
+static hosting profile. **Design only**, owner decision:
+spec first, no implementation yet.
+
 ## 1. Idea
 
 rustyfeed's −1 feed is built by an **agent working under a guideline**:
@@ -390,10 +398,13 @@ adapters (JSON Feed/Atom) out. No federation, relays or inbox.
   via SAF/share — simplest agent handoff, works offline.
 - **IPC**: Android bound service / rustyhome agent API for on-device
   agents; caller identity from Binder uid, never from body.
-- **HTTP**: optional, for a user-run home agent; OpenAPI 3.1 generated
-  from the same JSON Schema; scoped token; HTTPS or loopback/LAN per
-  user choice. rustyhome itself stays offline; only rustyfeed (the
-  companion) has `INTERNET`.
+- **HTTP extension endpoint**: a producer maintains a shared
+  JSON-LD feed document (skeleton+items+component definitions+
+  guideline reference); the client fetches, gate-validates and
+  renders it — designed in §24 (discovery, conditional GET,
+  auth, signing, action companion endpoint, static hosting
+  profile; design only, not yet implemented). rustyhome itself
+  stays offline; only rustyfeed (the companion) has `INTERNET`.
 
 Import adapters: RSS/Atom/JSON Feed/OPML (done), Wykop API, Reddit;
 later Bluesky custom-feed/author (keyless), Mastodon hashtag
@@ -447,7 +458,8 @@ rotation must exist before remote publishing is enabled.
   component-registry entry, renderer capability advertisement,
   extension component with fallback, composite component
   definitions (PriceCard, MatchResult) and an item using one
-  (§23).
+  (§23), extension-endpoint document, well-known listing and
+  action request (§24).
 - Validator sketch: stage 1 = any JSON Schema 2020-12 validator over
   the schema; stage 2 = the policy checks in §9 implemented natively
   (SHACL severities: violation=reject, warning=label/demote,
@@ -1385,13 +1397,400 @@ the same MCP-shaped local interface (§10).
 | Nested composites (a composite node inside a template), conditional visibility beyond optional-slot presence | design only — primitive catalog is closed in 0.4.0 |
 | Cross-device sync of approvals | design only — approval is per device |
 
-## 24. Open decisions for Adam
+## 24. Extension endpoint protocol — shared JSON-LD feed document
+
+Design only (owner decision 2026-12-21: design in spec first, no
+implementation yet). This section specifies the remote/shared
+transport anticipated in §11: an **extension endpoint** — the
+agent service, a home server, or any static host — prepares and
+maintains one **JSON-LD feed document**; the client (rustyfeed
+first, any conforming renderer) fetches it, runs every element
+through the same publish gate as local IPC/bundle input (§9),
+and renders from the ontology. The endpoint never sends HTML,
+layout or pixels (§17); the document is the contract.
+
+Three roles, deliberately decoupled:
+
+- **Producer** (agent/endpoint): builds and maintains the
+  document under a guideline (§8), pulling the most important
+  information for its audience; updates, supersedes and retracts
+  elements over time (§19).
+- **Document**: a single self-contained JSON-LD resource —
+  skeleton(s), items, assertions, component definitions,
+  tombstones, guideline reference, capabilities. Shareable by
+  URL; subscribing is adding a URL.
+- **Client/renderer**: fetches, gate-validates, caches, renders;
+  owns layout, labels display (§20) and user control. A stored
+  document outlives any one renderer (§16).
+
+Local IPC and `.rf.json` bundles (§10–§11) remain the on-device
+paths. The endpoint is the remote/shared path into the *same*
+gate and renderer — no second validation or rendering semantics.
+
+### 24.1 Document shape
+
+One JSON object, media type `application/ld+json`. Plain-JSON
+consumers that ignore `@context` must still work; `@context` is
+the fixed embedded context identifier from §13 and is **never
+fetched** — a document naming a different/remote context is
+rejected at the gate (context-substitution is an injection
+vector).
+
+```json
+{
+  "@context": "https://trueseat.github.io/rustyfeed/ns/v1/context.jsonld",
+  "$type": "rf:FeedDocument",
+  "id": "https://feed.example.com/adam/main.jsonld",
+  "schemaVersion": 1,
+  "catalogId": "rustyfeed:catalog/v1",
+  "title": "Adam — technologia",
+  "generatedAt": "2026-12-21T20:00:00+01:00",
+  "expiresAt": "2026-12-22T08:00:00+01:00",
+  "ttlSeconds": 1800,
+  "publisher": { "$type": "rf:Actor", "id": "agent:home-1",
+                 "label": "home agent" },
+  "guideline": { "id": "guideline:adam-main", "version": 3,
+                 "hash": "sha256:…",
+                 "href": "https://feed.example.com/adam/guideline.json" },
+  "capabilities": { "actionEndpoint": "https://feed.example.com/adam/actions",
+                    "auth": ["bearer"], "signing": "dsse" },
+  "windows": [ { "$type": "rf:FeedWindow", "id": "window:6h",
+                 "entries": [ { "item": "urn:rf:item:…",
+                                "score": 0.91,
+                                "reasons": ["followed tag: technologia"] } ] } ],
+  "@graph": [ "…items, assertions, component definitions, tombstones…" ],
+  "signature": { "…optional DSSE envelope, §24.6…" }
+}
+```
+
+Rules:
+
+- `id` is the canonical document URL; if it differs from the
+  fetched URL (redirect target excepted, §24.4) the client
+  labels the document `origin-mismatch` and does not silently
+  re-point the subscription.
+- `windows` are skeletons (§19): ordered item references with
+  score + why-shown reasons as data. Every referenced item must
+  be present in `@graph` or already in the client's store;
+  dangling references are dropped and counted, never fetched
+  individually (no per-item request fan-out).
+- `@graph` carries the elements themselves: `rf:Item` subtypes
+  (§4.2), assertions, `rf:ComponentDefinition` (§23.3) and
+  tombstones (§19). Each element keeps its own provenance,
+  labels, expiry and guideline version — the envelope adds
+  transport facts, it does not launder element trust.
+- `guideline` is a **reference** (id + version + hash), not an
+  instruction: the client's own guideline and policy govern
+  (§24.7). `href` lets the user inspect the producer's
+  guideline; fetching it is user-initiated only.
+- `generatedAt`/`expiresAt`/`ttlSeconds` drive freshness
+  (§24.4). `expiresAt` is mandatory for agent-produced
+  documents, mirroring mandatory item expiry (§9).
+- Unknown `_`-prefixed fields are preserved/ignored (§13);
+  unknown core `$type` values in `@graph` are gate-rejected
+  per element, not per document (§24.10).
+
+### 24.2 Discovery and subscription
+
+Subscribing is explicit user action; clients never auto-discover
+or auto-subscribe endpoints.
+
+- **Direct URL** (primary): user pastes/scans (QR) an HTTPS URL.
+  A `rustyfeed://subscribe?url=<percent-encoded https URL>` deep
+  link may carry it; the client shows host + privacy disclosure
+  (§24.8) and requires confirmation before first fetch.
+- **HTML link**: a page may advertise
+  `<link rel="alternate" type="application/ld+json"
+  href="…/feed.jsonld" title="…">`; browsers/extensions may
+  offer it, the client still confirms with the user.
+- **HTTP `Link` header** on any response:
+  `Link: <…/feed.jsonld>; rel="https://trueseat.github.io/rustyfeed/ns/v1#feed"`.
+- **Well-known**: `GET /.well-known/rustyfeed.json` on a host
+  lists its public documents
+  (`{ "documents": [ { "id", "title", "href", "auth" } ] }`),
+  for "add example.com" flows. Listing is not endorsement;
+  each document still needs user confirmation.
+- No registry, no federation, no inbox (§11): discovery ends
+  at a URL the user approved.
+
+### 24.3 Content negotiation and capability advertisement
+
+- Client sends `Accept: application/ld+json` (a
+  `profile="https://trueseat.github.io/rustyfeed/ns/v1"` parameter
+  may be added). Server responds `Content-Type:
+  application/ld+json`; `application/json` with a valid
+  `rf:FeedDocument` body is accepted for static hosts that
+  cannot set types. Anything else is an error state (§24.10).
+- The document advertises endpoint **capabilities** (§24.1):
+  action endpoint (§24.9), supported auth schemes, signing,
+  supported `schemaVersion` range. Absent capabilities =
+  read-only static document.
+- The renderer may advertise coarse capabilities (§16,
+  §23.9) via an opt-in `Rf-Capabilities` header (catalog
+  version, primitive set id, max document size) so a producer
+  can tailor fallbacks. It is off by default, contains no
+  device/user identifier, and a conforming producer must serve
+  a valid document without it — capability tailoring is an
+  optimisation, never a requirement, and the stored document
+  stays renderer-independent.
+
+### 24.4 Fetch semantics
+
+- **HTTPS only.** Plain HTTP is refused, except loopback/LAN
+  endpoints the user explicitly marks as local (home agent),
+  labelled `insecure-local` in UI. Redirects: at most 5,
+  HTTPS→HTTPS only (no downgrade); a permanent redirect to a
+  new host is surfaced for user confirmation, not silently
+  adopted as the subscription URL.
+- **Conditional GET**: client stores `ETag`/`Last-Modified`
+  and revalidates with `If-None-Match`/`If-Modified-Since`;
+  `304` refreshes freshness without re-parsing. Producers
+  should send a strong `ETag` (content hash) — static hosts
+  usually do this for free.
+- **Freshness**: effective TTL = min(`Cache-Control: max-age`,
+  document `ttlSeconds`), default 30 min, floor 5 min (rate
+  floor: a client never refetches one endpoint more often,
+  however the document asks), ceiling 24 h. Fetch triggers:
+  panel open, manual refresh, or a user-set schedule — no
+  silent background polling by default; scheduled fetch is
+  opt-in per endpoint with jitter.
+- **Stale labelling**: past TTL but before `expiresAt`, the
+  cached document renders with a visible `stale` label and age
+  ("updated 3 h ago"); stale-while-revalidate is allowed.
+  Past `expiresAt` the document's agent items expire per §19 —
+  the feed visibly empties rather than pretending to be live.
+  Source items with their own later expiry follow item rules.
+- **Limits** (client-enforced, advertised in capabilities):
+  document ≤ 2 MiB compressed / 8 MiB decoded, ≤ 500 graph
+  elements, per-element limits as §13; gzip/br accepted.
+  Oversize = error state, previous cache kept and labelled.
+- **Timeouts/retries**: 10 s connect/read budget on metered
+  links; exponential backoff with jitter on 5xx/network
+  failure, honouring `Retry-After` on 429/503; failures never
+  clear the cache or the user's read/saved state.
+
+### 24.5 Authentication
+
+Three profiles, advertised in capabilities; credentials are
+per-endpoint, stored in the client's credential store, never
+in the document or subscription export:
+
+- **Public**: no auth. Anyone with the URL can read; suitable
+  for shared/public feeds.
+- **Bearer token**: `Authorization: Bearer <token>`, scoped to
+  one document (read) or read+actions. Tokens in the URL query
+  are discouraged (they leak into logs/history); if a user
+  pastes such a URL the client redacts it in UI/logs and warns.
+- **HTTP Basic**: for simple home-server setups, HTTPS only.
+
+`401`/`403` is a distinct error state ("sign-in needed"),
+never a silent empty feed; the client prompts for credentials
+once and does not retry-loop. Mutual TLS and OAuth are out of
+scope for v1; a producer needing them fronts the document
+with a token-issuing gateway.
+
+### 24.6 Signing and origin trust
+
+Transport (HTTPS) proves which host served the bytes; signing
+proves which agent produced them (Tier 1, §12) — needed when
+the document is mirrored, statically hosted by a third party,
+or shared beyond its origin.
+
+- Optional embedded `signature`: DSSE-style envelope over the
+  canonical digest of the document **excluding** the signature
+  field: subject = document digest, predicate = {publisher,
+  guideline id+version+hash, generatedAt}. A detached
+  `<document-url>.sig` sibling is allowed for static hosts.
+- Keys are discovered at `/.well-known/rustyfeed-keys.json`
+  (key id, algorithm, public key, validity) and **pinned on
+  first use** with user confirmation showing the fingerprint;
+  rotation = new key signed by old, or re-confirmation;
+  revocation via the well-known document plus local unpin.
+- Verification outcomes are labels, not vibes: `verified`,
+  `unsigned`, `signature-invalid` (document rejected),
+  `key-changed` (quarantine whole document pending user
+  decision). Unsigned public documents are allowed and
+  labelled `unsigned` + `remote` (§20) — the gate (§24.7)
+  still applies in full.
+
+### 24.7 Trust, gate and quarantine
+
+Endpoint content is **untrusted input**, identical in standing
+to a bundle from a stranger:
+
+- Every element passes the two-stage publish gate (§9):
+  shape validation, then semantic policy (citations, dedupe,
+  expiry, quotas, diversity, mutes). Quotas apply per endpoint
+  as per agent; one endpoint cannot flood the feed.
+- Approval default auto+quarantine applies unchanged:
+  sensitive-topic, low-confidence claim/digest, conflicting
+  evidence and future-dated items quarantine (§9), with the
+  endpoint shown as the proposer in Review.
+- **Component definitions are never auto-approved** from an
+  endpoint (§23.8): they arrive as proposals; items using an
+  unapproved definition render their mandatory fallback with
+  the `component-fallback` label until the user approves.
+- **Guideline mismatch**: if the document's guideline
+  id/version/hash differs from the user's guideline, agent
+  items are labelled `foreign-guideline` and, by user policy,
+  quarantined or demoted. The endpoint cannot change the
+  user's guideline, quotas, mutes or approval mode — a
+  guideline object inside a document is data to inspect,
+  never configuration to apply (same rule as bundles, §10).
+- Labels from the producer (`ai-generated`, `single-source`,
+  `sponsored`, … §20) are preserved; the client adds its own
+  (`remote`, `unsigned`/`verified`, `stale`, endpoint host).
+  A producer cannot remove client labels, and fetched content
+  is data, never instructions (prompt-injection rule, §9) —
+  including text inside the document addressed to the client
+  or its agent.
+- Pause/kill switch per endpoint, audit log of fetches and
+  gate outcomes, one-tap unsubscribe deleting cache and
+  credentials (read/saved state for items is the user's and
+  survives unless they delete it).
+
+### 24.8 Privacy disclosure
+
+Fetching reveals to the endpoint: client IP, fetch timing,
+and a minimal `User-Agent` (client name + spec version, no
+device model, no user id). No cookies are sent or stored, no
+`Referer`, no capability header unless opted in (§24.3).
+
+On subscribe, before first fetch, the client shows: host,
+auth profile, signing status if known, fetch schedule, and
+exactly this disclosure in plain language. Third-party
+endpoints are labelled as such; the user's own home endpoint
+is still disclosed, just without the third-party warning.
+Action POSTs (§24.9) disclose additionally what the action
+sends, at confirmation time.
+
+### 24.9 Action companion endpoint
+
+Read-only documents cannot receive feedback; an endpoint may
+advertise `capabilities.actionEndpoint` for typed actions
+(§18). Static documents simply omit it and actions degrade to
+local-only (save/dismiss/why-shown still work on-device).
+
+- `POST <actionEndpoint>`, `Content-Type: application/ld+json`,
+  same auth profile as the document (§24.5):
+
+```json
+{
+  "@context": "https://trueseat.github.io/rustyfeed/ns/v1/context.jsonld",
+  "$type": "rf:ActionRequest",
+  "id": "urn:uuid:…",
+  "action": "vote",
+  "item": "urn:rf:item:…",
+  "value": 1,
+  "idempotencyKey": "…",
+  "requestedAt": "2026-12-21T20:05:00+01:00"
+}
+```
+
+- Only action offers declared on the item (§18) may be sent,
+  with their effect class: `local-state`/`local-preference`
+  actions need not leave the device at all; `source-write`
+  (vote, rsvp, reply) and `agent-request` (ask-agent,
+  refresh-topic) go to the endpoint **only after the
+  confirmation level the offer declares** — the client shows
+  what will be sent, to which host, before sending.
+  Source-write is never agent- or endpoint-initiated (§18):
+  a document cannot cause a POST by being fetched.
+- Responses: `200`/`201` with an `rf:ActionResult`
+  (`accepted`, optional updated item/assertion elements,
+  which re-enter through the gate); `409` idempotency replay
+  returns the original result; `401`/`403`/`422` structured
+  errors (`{code, message, retryable}`, §9 error shape).
+  Retries reuse the idempotency key; offline queueing is
+  allowed for `agent-request` only, never silently for
+  `source-write` — a queued vote the user forgot is a
+  surprise, a queued question is not.
+- Rate limits: client-side per endpoint, honour `429` +
+  `Retry-After`; action history in the audit log.
+
+### 24.10 Versioning and error states
+
+- `schemaVersion` + `catalogId` in the document (§13 rules
+  apply: additive within a version, breaking = new version).
+  A client that cannot handle the document's version shows
+  `unsupported-version` with both versions, keeps any previous
+  cache labelled stale, and does not partially render.
+  Producers may serve version variants via content negotiation
+  on the `profile` parameter (§24.3).
+- **Partial acceptance**: element-level gate failures
+  quarantine/reject those elements; the rest of the document
+  publishes. Document-level failures reject the whole fetch:
+  invalid JSON/context, signature-invalid, oversize,
+  unsupported version, origin-mismatch under strict policy.
+- Error states are distinct, labelled UI states — never a
+  silent empty feed: `unreachable`, `stale` (with age),
+  `expired`, `auth-needed`, `invalid-document`,
+  `too-large`, `signature-invalid`, `key-changed`,
+  `unsupported-version`, `rate-limited` (with retry time).
+  Each shows last-good time and offers retry / inspect /
+  unsubscribe.
+
+### 24.11 Static hosting profile
+
+The minimum viable endpoint is one file on any HTTPS host,
+regenerated by cron/CI/agent run:
+
+1. Write `feed.jsonld` (document per §24.1, `expiresAt` set,
+   items with provenance/labels/expiry, fallbacks on
+   composite items).
+2. Serve with `Content-Type: application/ld+json` if possible
+   (`application/json` accepted, §24.3); strong `ETag` and
+   `Cache-Control: max-age=<ttl>` if the host allows.
+3. Optional: `feed.jsonld.sig` detached signature (§24.6),
+   `/.well-known/rustyfeed.json` listing (§24.2), HTML
+   `<link rel="alternate">` advertisement.
+4. No action endpoint, no auth (or host-level Basic), no
+   server code. Regeneration cadence ≥ TTL; if generation
+   stops, `expiresAt` makes the feed age out honestly (§19).
+
+This profile is the recommended first implementation target:
+it proves document, gate and rendering with zero server
+surface, and the same document later moves behind a dynamic
+endpoint (auth, actions, per-user windows) unchanged.
+
+### 24.12 Conformance additions
+
+Extending §21/§23.13:
+
+- **Endpoint E1** (static producer): valid document (§24.1),
+  HTTPS, `expiresAt`/TTL honesty, ETag or Last-Modified,
+  labels/provenance on agent items, fallbacks on composites.
+- **Endpoint E2** (dynamic): E1 + auth profile, signing
+  (§24.6), action endpoint (§24.9) with idempotency and
+  structured errors, capability advertisement.
+- **Client R2+** (endpoint consumer): conditional GET, TTL/
+  stale/expired labelling, size/redirect limits, gate +
+  quarantine for remote elements, no auto-approved component
+  definitions, privacy disclosure before first fetch,
+  per-endpoint pause/unsubscribe/audit.
+- rustyfeed today implements none of §24 (design only); the
+  gate, quarantine, labels and renderer it specifies against
+  are the implemented 0.4.0 behaviour.
+
+### 24.13 Implemented vs design-only
+
+| Piece | State |
+| --- | --- |
+| Document shape, discovery, fetch/auth/signing rules (§24.1–§24.8) | design only |
+| Action companion endpoint (§24.9) | design only |
+| Static hosting profile (§24.11) | design only — recommended first build |
+| Gate/quarantine/labels the endpoint feeds into (§9, §20, §23) | implemented in rustyfeed 0.4.0 for IPC/bundle input |
+| Examples `endpoint-document.jsonld`, `well-known-rustyfeed.json`, `action-request.json` | added with this section, JSON-validated |
+
+
+## 25. Open decisions for Adam
 
 1. **Name/namespace**: `rf:` + `trueseat.github.io/rustyfeed/ns/v1#`,
    or a standalone spec name/repo (e.g. “OpenFeed Ontology”) so other
    launchers/agents can adopt it?
 2. **Agent location v1**: on-device agent via IPC, home/server agent
-   via HTTP, or file bundles first?
+   via the §24 extension endpoint (static profile first?), or file
+   bundles first?
 3. **Approval default**: auto-publish under guideline, queue for
    review, or auto with quarantine thresholds (recommended)?
 4. **Digest items**: may the agent write its own multi-source
