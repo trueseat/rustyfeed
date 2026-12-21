@@ -1,0 +1,41 @@
+{
+  "$type": "rf:Claim",
+  "id": "urn:rf:item:claim-1",
+  "schemaVersion": 1,
+  "catalogId": "rustyfeed:catalog/v1",
+  "headline": "Twierdzenie do zweryfikowania",
+  "language": "pl",
+  "publishedAt": "2026-12-21T11:00:00+01:00",
+  "expiresAt": "2026-12-28T11:00:00+01:00",
+  "evidence": [
+    {
+      "url": "https://example.org/primary",
+      "retrievedAt": "2026-12-21T11:30:00+01:00",
+      "quote": "cytat",
+      "relation": "contradicts",
+      "primary": true
+    }
+  ],
+  "confidence": "low",
+  "provenance": {
+    "kind": "agent-transformed",
+    "agentId": "agent:adam-main",
+    "guideline": {
+      "id": "guideline:adam-main",
+      "version": 3,
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "derivedFrom": [
+      {
+        "id": "urn:rf:item:source-1"
+      }
+    ],
+    "signatureStatus": "unsigned"
+  },
+  "actions": [
+    "openSource",
+    "dismiss",
+    "whyShown",
+    "report"
+  ]
+}

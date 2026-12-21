@@ -1,0 +1,32 @@
+{
+  "$type": "rf:FeedWindow",
+  "id": "window:6h",
+  "filter": {
+    "types": [
+      "rf:Post",
+      "rf:Article",
+      "rf:Digest"
+    ],
+    "since": "2026-12-21T06:00:00+01:00",
+    "until": "2026-12-21T12:00:00+01:00",
+    "limit": 50
+  },
+  "entries": [
+    {
+      "item": "urn:rf:item:wykop-entry-123",
+      "score": 0.91,
+      "reasons": [
+        "followed tag: technologia",
+        "mikroblog before news",
+        "age 2h"
+      ]
+    },
+    {
+      "item": "urn:rf:item:digest-2026-12-21-12",
+      "score": 0.85,
+      "reasons": [
+        "agent digest under guideline v3"
+      ]
+    }
+  ]
+}

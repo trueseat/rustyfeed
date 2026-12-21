@@ -1,0 +1,48 @@
+{
+  "$type": "rf:Guideline",
+  "id": "guideline:adam-main",
+  "version": 3,
+  "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "owner": "user",
+  "scope": {
+    "topics": [
+      "technologia"
+    ],
+    "includeSources": [],
+    "excludeSources": []
+  },
+  "catalogId": "rustyfeed:catalog/v1",
+  "itemTypes": [
+    "rf:Post",
+    "rf:Article",
+    "rf:Digest",
+    "rf:Claim"
+  ],
+  "evidence": {
+    "minCitations": 1,
+    "primarySourcePreferred": true,
+    "singleSourceLabel": true
+  },
+  "freshness": {
+    "maxAgeHours": 24,
+    "defaultTtlHours": 72
+  },
+  "quotas": {
+    "perHour": 5,
+    "perDay": 30,
+    "maxSharePerSource": 0.3
+  },
+  "safety": {
+    "sensitiveTopics": "quarantine",
+    "advice": "label"
+  },
+  "approval": {
+    "mode": "auto",
+    "thresholds": {}
+  },
+  "ranking": {
+    "mikroblogOverNews": true,
+    "followedTagsFirst": true
+  },
+  "instructions": "Prefer mikroblog over news; followed tags over popular; cite primary sources; label single-source items."
+}

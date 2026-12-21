@@ -1,0 +1,49 @@
+{
+  "$type": "rf:Post",
+  "id": "urn:rf:item:wykop-entry-123",
+  "schemaVersion": 1,
+  "catalogId": "rustyfeed:catalog/v1",
+  "headline": "Krótki wpis z mikrobloga",
+  "text": "Treść wpisu…",
+  "language": "pl",
+  "url": "https://wykop.pl/wpis/123",
+  "attributedTo": {
+    "$type": "rf:Account",
+    "name": "user",
+    "service": "wykop"
+  },
+  "container": {
+    "$type": "rf:Container",
+    "name": "#technologia",
+    "service": "wykop"
+  },
+  "publishedAt": "2026-12-21T10:00:00+01:00",
+  "fetchedAt": "2026-12-21T10:05:00+01:00",
+  "concepts": [
+    {
+      "label": "technologia",
+      "scheme": "followed"
+    }
+  ],
+  "provenance": {
+    "kind": "source",
+    "signatureStatus": "unsigned"
+  },
+  "ranking": {
+    "category": "mikroblog",
+    "matchedConcepts": [
+      "technologia"
+    ],
+    "reasons": [
+      "followed tag",
+      "mikroblog before news"
+    ]
+  },
+  "actions": [
+    "openSource",
+    "save",
+    "dismiss",
+    "muteTopic",
+    "whyShown"
+  ]
+}

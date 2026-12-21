@@ -77,3 +77,6 @@ Mikroblog needs the user's own Wykop API credentials in
 Settings; news/Reddit/custom feeds work keyless. Device
 verification of panel + API on real hardware is the remaining
 gate. Known limits: [docs/FEED.md](docs/FEED.md).
+## Feed specification (draft)
+
+Ontology-based specification for an agent-built feed under a guideline: [docs/FEED-SPEC.md](docs/FEED-SPEC.md), with JSON Schema, JSON-LD context and examples in [docs/spec/](docs/spec/).

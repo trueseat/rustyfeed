@@ -1,0 +1,57 @@
+{
+  "$type": "rf:Digest",
+  "id": "urn:rf:item:digest-2026-12-21-12",
+  "schemaVersion": 1,
+  "catalogId": "rustyfeed:catalog/v1",
+  "headline": "Poranny digest: technologie",
+  "abstract": "Trzy wątki z ostatnich 6 godzin…",
+  "language": "pl",
+  "publishedAt": "2026-12-21T12:00:00+01:00",
+  "generatedAt": "2026-12-21T12:00:00+01:00",
+  "expiresAt": "2026-12-22T12:00:00+01:00",
+  "concepts": [
+    {
+      "label": "technologia",
+      "scheme": "followed"
+    }
+  ],
+  "evidence": [
+    {
+      "url": "https://example.org/source",
+      "title": "Źródło",
+      "publisher": "example.org",
+      "retrievedAt": "2026-12-21T11:55:00+01:00",
+      "relation": "supports",
+      "primary": true
+    }
+  ],
+  "confidence": "medium",
+  "provenance": {
+    "kind": "agent-generated",
+    "agentId": "agent:adam-main",
+    "guideline": {
+      "id": "guideline:adam-main",
+      "version": 3,
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "derivedFrom": [
+      {
+        "id": "urn:rf:item:wykop-entry-123",
+        "url": "https://wykop.pl/wpis/123"
+      }
+    ],
+    "signatureStatus": "unsigned"
+  },
+  "ranking": {
+    "category": "agent",
+    "reasons": [
+      "guideline digest slot"
+    ]
+  },
+  "actions": [
+    "save",
+    "dismiss",
+    "whyShown",
+    "report"
+  ]
+}
