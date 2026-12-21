@@ -136,16 +136,23 @@ public final class FeedParserTest {
         // --- Sources ---
         List<FeedSource> sources = FeedSource.build(
                 true, Arrays.asList("android", "polska"),
-                true, Arrays.asList("technologia"));
-        check(sources.size() == 3, "sources: reddit + wykop main + wykop tag");
+                true, Arrays.asList("technologia"), true,
+                Arrays.asList("https://example.com/feed.json"));
+        check(sources.size() == 5, "sources: reddit + mikroblog + tag + news + generic");
         check(sources.get(0).url.equals(
                         "https://www.reddit.com/r/android+polska/.rss"),
                 "sources: subreddits combined into one request");
-        check(sources.get(1).url.equals("https://wykop.pl/rss/"),
-                "sources: wykop main endpoint");
-        check(sources.get(2).url.equals(
-                        "https://wykop.pl/tag/technologia/rss/"),
-                "sources: wykop tag endpoint");
+        check(sources.get(1).kind == FeedSource.Kind.WYKOP_MIKROBLOG,
+                "sources: mikroblog preferred before news");
+        check(sources.get(2).url.contains("/api/v3/tags/technologia/stream"),
+                "sources: wykop tag via API v3");
+        check(sources.get(3).url.equals("https://wykop.pl/rss/"),
+                "sources: wykop news endpoint");
+        check(sources.get(4).category == FeedItem.Category.CUSTOM,
+                "sources: generic custom feed");
+        check(FeedSource.build(true, Arrays.asList("android"), true,
+                Arrays.asList("technologia"), false, null).size() == 2,
+                "sources: no mikroblog without user API credentials");
 
         check(FeedSource.parseList("r/android, polska\n#nie", true)
                         .equals(Arrays.asList("android", "polska", "nie")),
@@ -171,6 +178,55 @@ public final class FeedParserTest {
         check(merged.size() == 3, "merge: tracking-param duplicate removed");
         check(merged.get(0).title.equals("B"), "merge: newest first");
         check(merged.get(2).title.equals("C"), "merge: undated last");
+
+        // --- JSON Feed ---
+        List<FeedItem> jsonFeed = FeedParser.parse(
+                "{\"title\":\"Blog\",\"items\":[{\"id\":\"1\",\"title\":\"Post\","
+                + "\"url\":\"https://example.com/p\",\"date_published\":\"2026-12-20T10:00:00Z\","
+                + "\"summary\":\"S\",\"tags\":[\"Tech\"],\"image\":\"https://example.com/i.jpg\"}]}",
+                "example.com");
+        check(jsonFeed.size() == 1 && jsonFeed.get(0).tags.contains("tech")
+                && jsonFeed.get(0).imageUrl.endsWith("i.jpg"), "json feed parsed");
+
+        // --- Wykop API ---
+        String wykopJson = "{\"data\":[{\"id\":42,\"content\":\"Hej #technologia\","
+                + "\"created_at\":\"2026-12-20 12:00:00\",\"author\":{\"username\":\"ala\"},"
+                + "\"tags\":[\"technologia\"],\"votes\":{\"up\":10,\"down\":1}}]}";
+        List<FeedItem> mikro = WykopApi.parseEntries(wykopJson, "Wykop mikroblog", "");
+        check(mikro.size() == 1 && mikro.get(0).category == FeedItem.Category.MIKROBLOG
+                && mikro.get(0).score == 9 && mikro.get(0).link.equals("https://wykop.pl/wpis/42"),
+                "wykop api entry parsed");
+        check(WykopApi.tokenFromAuth("{\"data\":{\"token\":\"abc\"}}").equals("abc"),
+                "wykop auth token parsed");
+
+        // --- OPML ---
+        List<String> opmlUrls = Opml.parse(Opml.generate(
+                Arrays.asList("https://a.example/feed", "https://b.example/rss"), "t"));
+        check(opmlUrls.size() == 2, "opml round trip");
+
+        // --- Ranking: window, mikroblog preference, followed tags, mute ---
+        long now = 1_000_000_000_000L;
+        FeedItem news = new FeedItem("n", "News", "https://example.com/n", "Wykop news",
+                "", now - 3600_000, FeedItem.Category.NEWS, "", Arrays.asList("polityka"), 100, "");
+        FeedItem mikroItem = new FeedItem("m", "Mirko", "https://wykop.pl/wpis/1", "Wykop mikroblog",
+                "", now - 3600_000, FeedItem.Category.MIKROBLOG, "ala",
+                Arrays.asList("technologia"), 5, "");
+        FeedItem old = new FeedItem("o", "Old", "https://example.com/o", "Wykop news",
+                "", now - 30 * 3600_000L, FeedItem.Category.NEWS, "", null, 0, "");
+        FeedRanker.Options opts = new FeedRanker.Options();
+        opts.nowMillis = now; opts.windowHours = 6;
+        opts.followedTags.add("technologia");
+        List<FeedItem> ranked = FeedRanker.rank(Arrays.asList(news, old, mikroItem), opts);
+        check(ranked.size() == 2, "ranker: 6h window excludes old");
+        check(ranked.get(0).title.equals("Mirko"),
+                "ranker: mikroblog + followed tag beats popular news");
+        opts.filter = FeedRanker.SourceFilter.NEWS;
+        check(FeedRanker.rank(Arrays.asList(news, mikroItem), opts).size() == 1,
+                "ranker: news filter");
+        opts.filter = FeedRanker.SourceFilter.ALL;
+        opts.muteWords.add("mirko");
+        check(FeedRanker.rank(Arrays.asList(news, mikroItem), opts).size() == 1,
+                "ranker: mute word removes item");
 
         System.out.println("all " + checks + " checks passed");
     }

@@ -102,6 +102,7 @@ public final class FeedEngine {
      */
     public void refresh(final boolean force) {
         final FeedSettings settings = FeedSettings.load(appContext);
+        fetcher.setWykopCredentials(settings.wykopAppKey.trim(), settings.wykopAppSecret.trim());
         final List<FeedSource> sources = settings.sources();
         if (sources.isEmpty()) {
             deliver(Result.empty(true));

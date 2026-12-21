@@ -1,6 +1,11 @@
 package dev.rustyhome.feed;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.View;
@@ -30,6 +35,11 @@ public final class SettingsActivity extends Activity {
     private EditText wykopTagsEdit;
     private Spinner intervalSpinner;
     private TextView messageView;
+    private EditText wykopKeyEdit, wykopSecretEdit, genericEdit, muteEdit;
+    private Switch imagesSwitch;
+    private Spinner wMikro, wNews, wReddit, wCustom;
+    private static final int REQ_IMPORT_OPML = 41;
+    private static final int REQ_EXPORT_OPML = 42;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -62,11 +72,66 @@ public final class SettingsActivity extends Activity {
                 + FeedSource.MAX_TAGS + ")"));
         wykopTagsEdit = edit(settings.wykopTagsRaw, "technologia, polska");
         form.addView(wykopTagsEdit);
-        form.addView(note("Main feed: wykop.pl/rss/. Per-tag feeds use "
-                + "the historical wykop.pl/tag/<tag>/rss/ form, which "
-                + "returned 404 when last checked (2026-12-20); a tag "
-                + "that fails shows as a per-source error and the main "
-                + "feed keeps working."));
+        form.addView(note("News: wykop.pl/rss/ (no key needed). "
+                + "Mikroblog and tag streams have no RSS (verified "
+                + "2026-12-21) and use the official Wykop API v3: "
+                + "register your own application in the Wykop "
+                + "developer panel and paste its app key/secret "
+                + "below. They stay on this device; nothing is "
+                + "bundled in the app. Mikroblog is preferred over "
+                + "news and followed tags rank first."));
+        form.addView(label("Wykop API app key"));
+        wykopKeyEdit = edit(settings.wykopAppKey, "app key");
+        form.addView(wykopKeyEdit);
+        form.addView(label("Wykop API app secret"));
+        wykopSecretEdit = edit(settings.wykopAppSecret, "app secret");
+        wykopSecretEdit.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        form.addView(wykopSecretEdit);
+
+        form.addView(heading("More sources"));
+        form.addView(label("Custom RSS / Atom / JSON Feed URLs "
+                + "(one per line, https only)"));
+        genericEdit = edit(settings.genericUrlsRaw, "https://example.com/feed.xml");
+        form.addView(genericEdit);
+        LinearLayout opmlRow = new LinearLayout(this);
+        opmlRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button importOpml = new Button(this);
+        importOpml.setText("Import OPML");
+        importOpml.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                startActivityForResult(i, REQ_IMPORT_OPML);
+            }
+        });
+        opmlRow.addView(importOpml);
+        Button exportOpml = new Button(this);
+        exportOpml.setText("Export OPML");
+        exportOpml.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("text/x-opml");
+                i.putExtra(Intent.EXTRA_TITLE, "rustyfeed.opml");
+                startActivityForResult(i, REQ_EXPORT_OPML);
+            }
+        });
+        opmlRow.addView(exportOpml);
+        form.addView(opmlRow);
+
+        form.addView(heading("Ranking"));
+        form.addView(label("Mute words (comma separated)"));
+        muteEdit = edit(settings.muteWordsRaw, "spoiler, reklama");
+        form.addView(muteEdit);
+        wMikro = weightSpinner(form, "Mikroblog weight", settings.weightMikroblog);
+        wNews = weightSpinner(form, "News weight", settings.weightNews);
+        wReddit = weightSpinner(form, "Reddit weight", settings.weightReddit);
+        wCustom = weightSpinner(form, "Custom feeds weight", settings.weightCustom);
+        imagesSwitch = toggle("Show images (off = faster, less data)",
+                settings.imagesEnabled);
+        form.addView(imagesSwitch);
 
         form.addView(label("Refresh interval (only while the panel "
                 + "or app is opened; nothing polls in the background)"));
@@ -138,9 +203,72 @@ public final class SettingsActivity extends Activity {
         settings.wykopTagsRaw = tagsRaw.trim();
         int index = intervalSpinner.getSelectedItemPosition();
         settings.intervalMinutes = FeedSettings.INTERVAL_CHOICES[index];
+        settings.wykopAppKey = wykopKeyEdit.getText().toString().trim();
+        settings.wykopAppSecret = wykopSecretEdit.getText().toString().trim();
+        settings.genericUrlsRaw = genericEdit.getText().toString().trim();
+        settings.muteWordsRaw = muteEdit.getText().toString().trim();
+        settings.imagesEnabled = imagesSwitch.isChecked();
+        settings.weightMikroblog = wMikro.getSelectedItemPosition();
+        settings.weightNews = wNews.getSelectedItemPosition();
+        settings.weightReddit = wReddit.getSelectedItemPosition();
+        settings.weightCustom = wCustom.getSelectedItemPosition();
+        settings.onboarded = true;
         settings.save(this);
         FeedEngine.get(this).refresh(true);
         finish();
+    }
+
+    private Spinner weightSpinner(LinearLayout form, String label, int selected) {
+        form.addView(label(label));
+        Spinner spinner = new Spinner(this);
+        spinner.setAdapter(new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"Low", "Normal", "High"}));
+        spinner.setSelection(Math.max(0, Math.min(2, selected)));
+        form.addView(spinner);
+        return spinner;
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        try {
+            if (requestCode == REQ_IMPORT_OPML) {
+                InputStream in = getContentResolver().openInputStream(uri);
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192]; int n;
+                while (in != null && (n = in.read(buf)) >= 0) {
+                    out.write(buf, 0, n);
+                    if (out.size() > 2 * 1024 * 1024) break;
+                }
+                if (in != null) in.close();
+                java.util.List<String> urls = Opml.parse(
+                        new String(out.toByteArray(), StandardCharsets.UTF_8));
+                String existing = genericEdit.getText().toString().trim();
+                StringBuilder merged = new StringBuilder(existing);
+                for (String url : urls) {
+                    if (!existing.contains(url)) {
+                        if (merged.length() > 0) merged.append("\n");
+                        merged.append(url);
+                    }
+                }
+                genericEdit.setText(merged.toString());
+                messageView.setText("Imported " + urls.size() + " feeds — tap Save.");
+            } else if (requestCode == REQ_EXPORT_OPML) {
+                OutputStream out = getContentResolver().openOutputStream(uri);
+                if (out != null) {
+                    out.write(Opml.generate(
+                            FeedSource.parseUrls(genericEdit.getText().toString()),
+                            "rustyfeed").getBytes(StandardCharsets.UTF_8));
+                    out.close();
+                    messageView.setText("OPML exported.");
+                }
+            }
+        } catch (Exception e) {
+            messageView.setText("OPML failed: " + e.getMessage());
+        }
     }
 
     private TextView heading(String text) {

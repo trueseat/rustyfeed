@@ -37,7 +37,7 @@ import java.util.Properties;
  */
 public final class FeedFetcher {
     public static final String USER_AGENT =
-            "rustyhome-feed/0.1.0 (Android companion; public RSS reader)";
+            "rustyhome-feed/0.2.0 (Android companion; public RSS reader)";
     private static final int MAX_BODY_BYTES = 2 * 1024 * 1024;
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 15_000;
@@ -79,12 +79,73 @@ public final class FeedFetcher {
         return kind == FeedSource.Kind.REDDIT ? 60_000L : 30_000L;
     }
 
+    // Wykop API credentials/token, set by FeedEngine from settings.
+    private String wykopKey = "", wykopSecret = "", wykopToken = "";
+    public void setWykopCredentials(String key, String secret) {
+        if (!key.equals(wykopKey) || !secret.equals(wykopSecret)) wykopToken = "";
+        wykopKey = key; wykopSecret = secret;
+    }
+
+    private List<FeedItem> parseSource(FeedSource source, byte[] body)
+            throws FeedParser.FeedParseException {
+        List<FeedItem> raw;
+        if (source.isWykopApi()) {
+            raw = WykopApi.parseEntries(
+                    new String(body, StandardCharsets.UTF_8),
+                    source.label, source.tag);
+        } else {
+            raw = FeedParser.parse(body, labelFor(source));
+        }
+        List<FeedItem> out = new ArrayList<>(raw.size());
+        for (FeedItem item : raw) {
+            // Tag-stream news keeps NEWS; everything else takes
+            // the source category.
+            if (source.kind == FeedSource.Kind.WYKOP_TAG
+                    && item.category == FeedItem.Category.NEWS) out.add(item);
+            else out.add(item.withCategory(source.category));
+        }
+        return out;
+    }
+
+    private String wykopAuthToken() throws IOException {
+        if (!wykopToken.isEmpty()) return wykopToken;
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) URI.create(
+                    "https://wykop.pl/api/v3/auth").toURL().openConnection();
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            conn.setRequestProperty("Content-Type", "application/json");
+            byte[] payload = WykopApi.authBody(wykopKey, wykopSecret)
+                    .getBytes(StandardCharsets.UTF_8);
+            conn.getOutputStream().write(payload);
+            int code = conn.getResponseCode();
+            InputStream in = code >= 200 && code < 300
+                    ? conn.getInputStream() : conn.getErrorStream();
+            String body = in == null ? "" : new String(readCapped(in), StandardCharsets.UTF_8);
+            if (code < 200 || code >= 300) {
+                String msg = WykopApi.errorMessage(body);
+                throw new IOException("Wykop API auth HTTP " + code
+                        + (msg.isEmpty() ? "" : " (" + msg + ")")
+                        + " — check app key/secret in Settings");
+            }
+            wykopToken = WykopApi.tokenFromAuth(body);
+            if (wykopToken.isEmpty()) throw new IOException("Wykop API auth: no token");
+            return wykopToken;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     /** Cached copy only, never network. Null when nothing cached. */
     public SourceResult cachedOnly(FeedSource source) {
         CacheEntry entry = readCache(source);
         if (entry == null || entry.body == null) return null;
         try {
-            List<FeedItem> items = FeedParser.parse(entry.body, labelFor(source));
+            List<FeedItem> items = parseSource(source, entry.body);
             return new SourceResult(source, items, null, true, true,
                     entry.fetchedAtMillis, false);
         } catch (FeedParser.FeedParseException e) {
@@ -137,7 +198,10 @@ public final class FeedFetcher {
             conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setRequestProperty("User-Agent", USER_AGENT);
             conn.setRequestProperty("Accept",
-                    "application/atom+xml, application/rss+xml, application/xml;q=0.9, */*;q=0.5");
+                    "application/atom+xml, application/rss+xml, application/feed+json, application/json, application/xml;q=0.9, */*;q=0.5");
+            if (source.isWykopApi()) {
+                conn.setRequestProperty("Authorization", "Bearer " + wykopAuthToken());
+            }
             if (entry != null && entry.body != null) {
                 if (entry.etag != null) {
                     conn.setRequestProperty("If-None-Match", entry.etag);
@@ -158,6 +222,7 @@ public final class FeedFetcher {
                             true, false, now, true);
                 }
             }
+            if (code == 401 && source.isWykopApi()) wykopToken = "";
             if (code == 429) {
                 throw new IOException("HTTP 429 (rate limited by "
                         + source.label + ")");
@@ -166,7 +231,7 @@ public final class FeedFetcher {
                 throw new IOException("HTTP " + code + " from " + source.label);
             }
             byte[] body = readCapped(conn.getInputStream());
-            List<FeedItem> items = FeedParser.parse(body, labelFor(source));
+            List<FeedItem> items = parseSource(source, body);
             String etag = conn.getHeaderField("ETag");
             String lastModified = conn.getHeaderField("Last-Modified");
             writeCache(source, body, now, etag, lastModified);
@@ -206,7 +271,7 @@ public final class FeedFetcher {
                                      String error, boolean stale) {
         if (entry.body == null) return null;
         try {
-            List<FeedItem> items = FeedParser.parse(entry.body, labelFor(source));
+            List<FeedItem> items = parseSource(source, entry.body);
             return new SourceResult(source, items, error, true, stale,
                     entry.fetchedAtMillis, false);
         } catch (FeedParser.FeedParseException e) {

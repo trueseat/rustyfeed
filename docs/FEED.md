@@ -118,3 +118,21 @@ for tracking/ads markers.
   zero (stopped) vs non-zero (coming forward) is interpreted.
 - Feed XML is decoded as UTF-8 regardless of the declared
   encoding (both sources serve UTF-8).
+
+## 0.2.0: generalized feed
+
+- Timeline chips 1/2/6/12/24 h and source chips All / Mikroblog /
+  News / Reddit / Custom / Saved in the panel, persisted, instant
+  re-rank from cache (no refetch on switch).
+- Ranking: recency decay in window, mikroblog preferred over
+  news, followed Wykop tags boosted above popular topics, vote
+  score, saved boost, read penalty, mute words, per-category
+  weights (Low/Normal/High) in Settings.
+- Wykop mikroblog + tag streams via official API v3
+  (`GET /entries?sort=hot`, `GET /tags/{tag}/stream?type=entry`)
+  with the user's own developer-panel app key/secret entered in
+  Settings (no bundled secret; no mikroblog/tag RSS exists —
+  verified 404 2026-12-21). News stays keyless RSS.
+- Generic RSS/Atom/JSON Feed URLs, OPML import/export (SAF).
+- Local read/saved state (long-press saves), pull-to-refresh,
+  optional images (off by default, small memory cache).

@@ -64,6 +64,8 @@ public final class FeedParser {
     public static List<FeedItem> parse(String xml, String sourceLabel)
             throws FeedParseException {
         if (xml == null) throw new FeedParseException("empty document");
+        String trimmed = xml.trim();
+        if (trimmed.startsWith("{")) return parseJsonFeed(trimmed, sourceLabel);
         Pull pull = new Pull(xml);
         List<FeedItem> items = new ArrayList<>();
         boolean sawFeedRoot = false;
@@ -161,6 +163,20 @@ public final class FeedParser {
         if (title.length() > MAX_TITLE_CHARS) {
             title = title.substring(0, MAX_TITLE_CHARS).trim() + "…";
         }
+        String image = extractImage(first(f, "description", "summary", "content", "encoded"));
+        String author = cleanText(first(f, "creator", "author", "name"));
+        java.util.List<String> tags = new java.util.ArrayList<>();
+        String cat = first(f, "category");
+        if (cat != null) {
+            for (String t : cat.split("[,\\s]+")) {
+                String tag = t.trim().toLowerCase(java.util.Locale.ROOT);
+                if (!tag.isEmpty() && !tags.contains(tag)) tags.add(tag);
+            }
+        }
+        if (categoryTerm != null && !categoryTerm.isEmpty()
+                && !tags.contains(categoryTerm.toLowerCase(java.util.Locale.ROOT))) {
+            tags.add(categoryTerm.toLowerCase(java.util.Locale.ROOT));
+        }
         String source = sourceLabel;
         if ((source == null || source.isEmpty()) && categoryTerm != null
                 && !categoryTerm.isEmpty()) {
@@ -171,7 +187,8 @@ public final class FeedParser {
             source = "r/" + categoryTerm;
         }
         return new FeedItem(id == null ? "" : id.trim(), title, link,
-                source == null ? "" : source, summary, published);
+                source == null ? "" : source, summary, published,
+                FeedItem.Category.CUSTOM, author, tags, 0, image);
     }
 
     private static String first(Map<String, String> f, String... keys) {
@@ -293,6 +310,77 @@ public final class FeedParser {
             }
         }
         return 0;
+    }
+
+
+    static String extractImage(String html) {
+        if (html == null) return "";
+        int img = html.toLowerCase(java.util.Locale.ROOT).indexOf("<img");
+        if (img < 0) return "";
+        int src = html.toLowerCase(java.util.Locale.ROOT).indexOf("src=", img);
+        if (src < 0) return "";
+        int q = src + 4;
+        if (q >= html.length()) return "";
+        char quote = html.charAt(q);
+        if (quote == '"' || quote == '\'') {
+            int end = html.indexOf(quote, q + 1);
+            if (end > q) {
+                String url = unescapeEntities(html.substring(q + 1, end).trim());
+                return url.startsWith("https://") ? url : "";
+            }
+        }
+        return "";
+    }
+
+    /** JSON Feed 1.x: {items:[{title,url,date_published,...}]} */
+    static List<FeedItem> parseJsonFeed(String json, String sourceLabel)
+            throws FeedParseException {
+        Object root = JsonMini.parse(json);
+        java.util.Map<String, Object> map = JsonMini.asMap(root);
+        if (map == null) throw new FeedParseException("not a JSON Feed document");
+        List<Object> items = JsonMini.asList(map.get("items"));
+        if (items == null) throw new FeedParseException("JSON Feed has no items");
+        String feedTitle = JsonMini.asString(map.get("title"));
+        String label = sourceLabel == null || sourceLabel.isEmpty() ? feedTitle : sourceLabel;
+        List<FeedItem> out = new ArrayList<>();
+        for (Object o : items) {
+            java.util.Map<String, Object> it = JsonMini.asMap(o);
+            if (it == null) continue;
+            String title = cleanText(JsonMini.asString(it.get("title")));
+            String link = JsonMini.asString(it.get("url"));
+            if (link.isEmpty()) link = JsonMini.asString(it.get("external_url"));
+            if (title.isEmpty()) {
+                title = cleanText(JsonMini.asString(it.get("content_text")));
+                if (title.length() > 120) title = title.substring(0, 120).trim() + "…";
+            }
+            if (title.isEmpty() || !(link.startsWith("https://") || link.startsWith("http://"))) continue;
+            String summary = cleanText(firstNonEmpty(
+                    JsonMini.asString(it.get("summary")),
+                    JsonMini.asString(it.get("content_text")),
+                    JsonMini.asString(it.get("content_html"))));
+            if (summary.length() > MAX_SUMMARY_CHARS)
+                summary = summary.substring(0, MAX_SUMMARY_CHARS).trim() + "…";
+            long published = parseDate(firstNonEmpty(
+                    JsonMini.asString(it.get("date_published")),
+                    JsonMini.asString(it.get("date_modified"))));
+            java.util.List<String> tags = new java.util.ArrayList<>();
+            List<Object> rawTags = JsonMini.asList(it.get("tags"));
+            if (rawTags != null) for (Object t : rawTags)
+                tags.add(JsonMini.asString(t).toLowerCase(java.util.Locale.ROOT));
+            String author = "";
+            java.util.Map<String, Object> a = JsonMini.asMap(it.get("author"));
+            if (a != null) author = JsonMini.asString(a.get("name"));
+            out.add(new FeedItem(JsonMini.asString(it.get("id")), title, link,
+                    label, summary, published, FeedItem.Category.CUSTOM,
+                    author, tags, 0, JsonMini.asString(it.get("image"))));
+            if (out.size() >= MAX_ITEMS_PER_FEED) break;
+        }
+        return out;
+    }
+
+    private static String firstNonEmpty(String... values) {
+        for (String v : values) if (v != null && !v.trim().isEmpty()) return v;
+        return "";
     }
 
     /**

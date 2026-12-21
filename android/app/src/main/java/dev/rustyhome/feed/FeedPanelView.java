@@ -14,8 +14,20 @@ import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.ListView;
 import android.widget.TextView;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.util.LruCache;
+import android.view.MotionEvent;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -48,6 +60,18 @@ public final class FeedPanelView extends LinearLayout
     private final ItemAdapter adapter;
     private FeedEngine.Result lastResult;
     private boolean refreshing;
+    private FeedSettings settings;
+    private final java.util.List<Button> windowChips = new ArrayList<>();
+    private final java.util.List<Button> sourceChips = new ArrayList<>();
+    private ListView listView;
+    private float pullStartY = -1;
+    private static final ExecutorService IMAGE_POOL = Executors.newFixedThreadPool(2);
+    private static final LruCache<String, Bitmap> IMAGE_CACHE =
+            new LruCache<String, Bitmap>(4 * 1024 * 1024) {
+                @Override protected int sizeOf(String k, Bitmap v) {
+                    return v.getByteCount();
+                }
+            };
 
     public FeedPanelView(Context context, Host host) {
         super(context);
@@ -91,6 +115,9 @@ public final class FeedPanelView extends LinearLayout
         });
         header.addView(settingsButton);
         addView(header);
+        settings = FeedSettings.load(context);
+        addView(chipRow(true));
+        addView(chipRow(false));
 
         statusView = new TextView(context);
         statusView.setTextColor(COLOR_MUTED);
@@ -100,6 +127,24 @@ public final class FeedPanelView extends LinearLayout
 
         FrameLayout body = new FrameLayout(context);
         ListView list = new ListView(context);
+        listView = list;
+        // Pull-to-refresh at the top of the list (no AndroidX).
+        list.setOnTouchListener(new OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (listView.getFirstVisiblePosition() == 0
+                        && (listView.getChildCount() == 0
+                            || listView.getChildAt(0).getTop() >= 0)) {
+                    if (e.getAction() == MotionEvent.ACTION_DOWN) pullStartY = e.getY();
+                    if (e.getAction() == MotionEvent.ACTION_UP && pullStartY >= 0) {
+                        if (e.getY() - pullStartY > dp(90) && !refreshing) {
+                            FeedEngine.get(getContext()).refresh(true);
+                        }
+                        pullStartY = -1;
+                    }
+                } else pullStartY = -1;
+                return false;
+            }
+        });
         list.setDivider(null);
         list.setDividerHeight(dp(8));
         adapter = new ItemAdapter(context);
@@ -138,8 +183,82 @@ public final class FeedPanelView extends LinearLayout
     @Override
     public void onFeedResult(FeedEngine.Result result) {
         lastResult = result;
-        adapter.setItems(result.items);
+        applyRanking();
         updateStatus();
+    }
+
+    private void applyRanking() {
+        if (lastResult == null) return;
+        settings = FeedSettings.load(getContext());
+        adapter.setItems(FeedRanker.rank(lastResult.items,
+                settings.rankerOptions(getContext())));
+        refreshChips();
+    }
+
+    private HorizontalScrollView chipRow(final boolean windowRow) {
+        HorizontalScrollView scroll = new HorizontalScrollView(getContext());
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(HORIZONTAL);
+        row.setPadding(0, dp(8), 0, 0);
+        if (windowRow) {
+            for (final int hours : FeedRanker.WINDOW_HOURS) {
+                Button chip = chip(hours + "h", "Timeline " + hours + " hours");
+                chip.setOnClickListener(new OnClickListener() {
+                    @Override public void onClick(View v) {
+                        settings.windowHours = hours;
+                        settings.save(getContext());
+                        applyRanking(); updateStatus();
+                    }
+                });
+                windowChips.add(chip);
+                row.addView(chip);
+            }
+        } else {
+            final String[] labels = {"All", "Mikroblog", "News", "Reddit", "Custom", "Saved"};
+            final FeedRanker.SourceFilter[] filters = FeedRanker.SourceFilter.values();
+            for (int i = 0; i < labels.length; i++) {
+                final FeedRanker.SourceFilter filter = filters[i];
+                Button chip = chip(labels[i], "Source " + labels[i]);
+                chip.setOnClickListener(new OnClickListener() {
+                    @Override public void onClick(View v) {
+                        settings.sourceFilter = filter;
+                        settings.save(getContext());
+                        applyRanking(); updateStatus();
+                    }
+                });
+                sourceChips.add(chip);
+                row.addView(chip);
+            }
+        }
+        scroll.addView(row);
+        return scroll;
+    }
+
+    private Button chip(String text, String description) {
+        Button chip = new Button(getContext());
+        chip.setText(text);
+        chip.setContentDescription(description);
+        chip.setTextSize(13);
+        chip.setMinHeight(dp(40));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = dp(8);
+        chip.setLayoutParams(lp);
+        return chip;
+    }
+
+    private void refreshChips() {
+        for (int i = 0; i < windowChips.size(); i++) {
+            boolean selected = FeedRanker.WINDOW_HOURS[i] == settings.windowHours;
+            windowChips.get(i).setTextColor(selected ? COLOR_BG : COLOR_TEXT);
+            windowChips.get(i).setBackgroundColor(selected ? COLOR_ACCENT : COLOR_CARD);
+        }
+        for (int i = 0; i < sourceChips.size(); i++) {
+            boolean selected = FeedRanker.SourceFilter.values()[i] == settings.sourceFilter;
+            sourceChips.get(i).setTextColor(selected ? COLOR_BG : COLOR_TEXT);
+            sourceChips.get(i).setBackgroundColor(selected ? COLOR_ACCENT : COLOR_CARD);
+        }
     }
 
     @Override
@@ -169,15 +288,23 @@ public final class FeedPanelView extends LinearLayout
             status.append(error);
         }
         statusView.setTextColor(result.errors.isEmpty() ? COLOR_MUTED : COLOR_ERROR);
+        if (settings.wykopEnabled && !settings.wykopApiConfigured()) {
+            if (status.length() > 0) status.append("\n");
+            status.append("Mikroblog needs your Wykop API key/secret "
+                    + "(Settings) — news RSS works without it.");
+        }
         statusView.setText(status.toString().trim());
 
-        if (result.items.isEmpty()) {
+        if (adapter.getCount() == 0) {
             if (result.noSources) {
                 showEmpty("No sources enabled.\nOpen Settings to turn on "
                         + "Reddit and/or Wykop.");
             } else if (!result.errors.isEmpty()) {
                 showEmpty("Could not load the feed and no offline copy "
                         + "is cached yet.\nCheck the connection and tap Refresh.");
+            } else if (!result.items.isEmpty()) {
+                showEmpty("Nothing in the last " + settings.windowHours
+                        + "h for this source.\nTry a longer timeline or All.");
             } else {
                 showEmpty("No items yet.\nTap Refresh to load the feed.");
             }
@@ -196,6 +323,7 @@ public final class FeedPanelView extends LinearLayout
     }
 
     private void openItem(FeedItem item) {
+        FeedSettings.markRead(getContext(), item.key());
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(item.link));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -260,8 +388,17 @@ public final class FeedPanelView extends LinearLayout
                 row.root.setTag(row);
             }
             final FeedItem item = items.get(position);
-            row.title.setText(item.title);
+            Set<String> saved = FeedSettings.savedKeys(context);
+            Set<String> read = FeedSettings.readKeys(context);
+            boolean isSaved = saved.contains(item.key());
+            row.title.setText((isSaved ? "★ " : "") + item.title);
+            row.title.setTextColor(read.contains(item.key()) ? COLOR_MUTED : COLOR_TEXT);
             StringBuilder meta = new StringBuilder(item.source);
+            if (!item.author.isEmpty()) meta.append("  ·  @").append(item.author);
+            if (item.score != 0) meta.append("  ·  ").append(item.score > 0 ? "+" : "").append(item.score);
+            for (String tag : item.tags) {
+                if (!meta.toString().contains("#" + tag)) meta.append("  #").append(tag);
+            }
             if (item.publishedMillis > 0) {
                 if (meta.length() > 0) meta.append("  ·  ");
                 meta.append(relativeTime(item.publishedMillis));
@@ -279,6 +416,17 @@ public final class FeedPanelView extends LinearLayout
                     openItem(item);
                 }
             });
+            row.root.setOnLongClickListener(new OnLongClickListener() {
+                @Override public boolean onLongClick(View v) {
+                    boolean nowSaved = FeedSettings.toggleSaved(context, item.key());
+                    statusView.setText(nowSaved ? "Saved" : "Removed from saved");
+                    applyRanking();
+                    return true;
+                }
+            });
+            row.root.setContentDescription(item.title + ", " + meta
+                    + ". Tap opens, long press saves.");
+            loadImage(row, item);
             return row.root;
         }
     }
@@ -288,6 +436,7 @@ public final class FeedPanelView extends LinearLayout
         final TextView title;
         final TextView meta;
         final TextView summary;
+        final ImageView image;
 
         Row(Context context) {
             root = new LinearLayout(context);
@@ -317,6 +466,58 @@ public final class FeedPanelView extends LinearLayout
             summary.setEllipsize(TextUtils.TruncateAt.END);
             summary.setPadding(0, dp(4), 0, 0);
             root.addView(summary);
+            image = new ImageView(context);
+            image.setAdjustViewBounds(true);
+            image.setMaxHeight(dp(180));
+            image.setVisibility(GONE);
+            image.setContentDescription("Feed image");
+            root.addView(image);
         }
+    }
+
+    private void loadImage(final Row row, final FeedItem item) {
+        if (!settings.imagesEnabled || item.imageUrl.isEmpty()) {
+            row.image.setVisibility(GONE);
+            row.image.setTag(null);
+            return;
+        }
+        Bitmap cached = IMAGE_CACHE.get(item.imageUrl);
+        if (cached != null) {
+            row.image.setImageBitmap(cached);
+            row.image.setVisibility(VISIBLE);
+            return;
+        }
+        row.image.setVisibility(GONE);
+        row.image.setTag(item.imageUrl);
+        IMAGE_POOL.execute(new Runnable() {
+            @Override public void run() {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) URI.create(item.imageUrl).toURL().openConnection();
+                    conn.setConnectTimeout(8000);
+                    conn.setReadTimeout(10000);
+                    conn.setRequestProperty("User-Agent", FeedFetcher.USER_AGENT);
+                    if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return;
+                    InputStream in = conn.getInputStream();
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inSampleSize = 2;
+                    final Bitmap bmp = BitmapFactory.decodeStream(in, null, opts);
+                    if (bmp == null) return;
+                    IMAGE_CACHE.put(item.imageUrl, bmp);
+                    row.image.post(new Runnable() {
+                        @Override public void run() {
+                            if (item.imageUrl.equals(row.image.getTag())) {
+                                row.image.setImageBitmap(bmp);
+                                row.image.setVisibility(VISIBLE);
+                            }
+                        }
+                    });
+                } catch (Exception ignored) {
+                    // Images are optional decoration.
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        });
     }
 }

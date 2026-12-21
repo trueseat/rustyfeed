@@ -55,6 +55,10 @@ jobs:
             android/app/src/main/java/dev/rustyhome/feed/FeedItem.java \
             android/app/src/main/java/dev/rustyhome/feed/FeedSource.java \
             android/app/src/main/java/dev/rustyhome/feed/FeedParser.java \
+            android/app/src/main/java/dev/rustyhome/feed/JsonMini.java \
+            android/app/src/main/java/dev/rustyhome/feed/FeedRanker.java \
+            android/app/src/main/java/dev/rustyhome/feed/Opml.java \
+            android/app/src/main/java/dev/rustyhome/feed/WykopApi.java \
             android/tools/FeedParserTest.java
           java -cp /tmp/rh-feed-test dev.rustyhome.feed.FeedParserTest
 

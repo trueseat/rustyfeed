@@ -33,9 +33,12 @@ import java.util.Set;
  * Pure Java: no Android imports, host-testable.
  */
 public final class FeedSource {
-    public enum Kind { REDDIT, WYKOP }
+    public enum Kind { REDDIT, WYKOP_NEWS, WYKOP_MIKROBLOG, WYKOP_TAG, GENERIC }
 
     public final Kind kind;
+    public final FeedItem.Category category;
+    /** Wykop tag for WYKOP_TAG sources, else empty. */
+    public final String tag;
     /** Display label, e.g. "Reddit" or "Wykop #technologia". */
     public final String label;
     public final String url;
@@ -47,18 +50,50 @@ public final class FeedSource {
     public final String itemSourceLabel;
 
     private FeedSource(Kind kind, String label, String url, String itemSourceLabel) {
+        this(kind, label, url, itemSourceLabel, "");
+    }
+
+    private FeedSource(Kind kind, String label, String url,
+                       String itemSourceLabel, String tag) {
         this.kind = kind;
         this.label = label;
         this.url = url;
         this.itemSourceLabel = itemSourceLabel;
+        this.tag = tag == null ? "" : tag;
+        switch (kind) {
+            case REDDIT: category = FeedItem.Category.REDDIT; break;
+            case WYKOP_NEWS: category = FeedItem.Category.NEWS; break;
+            case WYKOP_MIKROBLOG:
+            case WYKOP_TAG: category = FeedItem.Category.MIKROBLOG; break;
+            default: category = FeedItem.Category.CUSTOM;
+        }
+    }
+
+    public boolean isWykopApi() {
+        return kind == Kind.WYKOP_MIKROBLOG || kind == Kind.WYKOP_TAG;
     }
 
     public static final int MAX_SUBREDDITS = 10;
     public static final int MAX_TAGS = 5;
-    public static final int MAX_ITEMS = 100;
+    public static final int MAX_ITEMS = 150;
 
     public static List<FeedSource> build(boolean redditEnabled, List<String> subreddits,
                                          boolean wykopEnabled, List<String> wykopTags) {
+        return build(redditEnabled, subreddits, wykopEnabled, wykopTags,
+                false, null);
+    }
+
+    /**
+     * Generalized source list. Wykop mikroblog/tag sources use the
+     * official API v3 (no RSS exists for mikroblog; tag RSS 404s)
+     * and are only added when the user supplied their own Wykop
+     * app key/secret in Settings. Generic sources are user RSS /
+     * Atom / JSON Feed URLs (https only).
+     */
+    public static List<FeedSource> build(boolean redditEnabled, List<String> subreddits,
+                                         boolean wykopEnabled, List<String> wykopTags,
+                                         boolean wykopApiConfigured,
+                                         List<String> genericUrls) {
         List<FeedSource> out = new ArrayList<>();
         if (redditEnabled && subreddits != null && !subreddits.isEmpty()) {
             List<String> subs = subreddits.subList(
@@ -73,19 +108,57 @@ public final class FeedSource {
             out.add(new FeedSource(Kind.REDDIT, "Reddit", url.toString(), itemLabel));
         }
         if (wykopEnabled) {
-            out.add(new FeedSource(Kind.WYKOP, "Wykop",
-                    "https://wykop.pl/rss/", "Wykop"));
-            if (wykopTags != null) {
-                int n = Math.min(wykopTags.size(), MAX_TAGS);
-                for (int i = 0; i < n; i++) {
-                    String tag = wykopTags.get(i);
-                    out.add(new FeedSource(Kind.WYKOP, "Wykop #" + tag,
-                            "https://wykop.pl/tag/" + encodePathSegment(tag) + "/rss/",
-                            "Wykop #" + tag));
+            if (wykopApiConfigured) {
+                out.add(new FeedSource(Kind.WYKOP_MIKROBLOG, "Wykop mikroblog",
+                        "https://wykop.pl/api/v3/entries?sort=hot&limit=50",
+                        "Wykop mikroblog"));
+                if (wykopTags != null) {
+                    int n = Math.min(wykopTags.size(), MAX_TAGS);
+                    for (int i = 0; i < n; i++) {
+                        String tag = wykopTags.get(i);
+                        out.add(new FeedSource(Kind.WYKOP_TAG, "Wykop #" + tag,
+                                "https://wykop.pl/api/v3/tags/"
+                                        + encodePathSegment(tag)
+                                        + "/stream?type=entry&sort=all&limit=50",
+                                "Wykop #" + tag, tag));
+                    }
                 }
+            }
+            out.add(new FeedSource(Kind.WYKOP_NEWS, "Wykop news",
+                    "https://wykop.pl/rss/", "Wykop news"));
+        }
+        if (genericUrls != null) {
+            int n = Math.min(genericUrls.size(), MAX_GENERIC);
+            for (int i = 0; i < n; i++) {
+                String url = genericUrls.get(i).trim();
+                if (!url.startsWith("https://")) continue;
+                out.add(new FeedSource(Kind.GENERIC, hostLabel(url), url, hostLabel(url)));
             }
         }
         return out;
+    }
+
+    public static final int MAX_GENERIC = 20;
+
+    static String hostLabel(String url) {
+        String s = url;
+        int scheme = s.indexOf("://");
+        if (scheme >= 0) s = s.substring(scheme + 3);
+        int slash = s.indexOf('/');
+        if (slash >= 0) s = s.substring(0, slash);
+        return s.isEmpty() ? "Feed" : s;
+    }
+
+    /** Parse user feed URLs (one per line / comma separated). */
+    public static List<String> parseUrls(String raw) {
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        if (raw != null) {
+            for (String part : raw.split("[,;\\s]+")) {
+                String u = part.trim();
+                if (u.startsWith("https://") && u.length() > 10) out.add(u);
+            }
+        }
+        return new ArrayList<>(out);
     }
 
     /**
