@@ -11,6 +11,7 @@
 //! window, which keeps old devices fast.
 
 pub mod agent;
+pub mod endpoint;
 pub mod engine;
 
 #[cfg(target_os = "android")]
@@ -18,9 +19,9 @@ pub mod bridge;
 
 use engine::{now_millis, Engine, FeedResult};
 use gpui::{
-    canvas, div, img, prelude::*, px, relative, rgb, App, Context, DispatchPhase, Div,
-    ElementId, LongPressEvent, RenderImage, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
-    Window, WindowOptions,
+    canvas, div, img, prelude::*, px, relative, rgb, App, Context, DispatchPhase, Div, ElementId,
+    LongPressEvent, RenderImage, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, Window,
+    WindowOptions,
 };
 use rustyfeed_core::compose::{node_count, ResolvedNode};
 use rustyfeed_core::ranker::{rank, SourceFilter, WINDOW_HOURS};
@@ -63,6 +64,8 @@ enum Field {
     WykopSecret,
     GenericUrls,
     MuteWords,
+    EndpointUrl,
+    EndpointCredential,
 }
 
 struct Pan {
@@ -97,6 +100,13 @@ pub struct FeedApp {
     component_rows: Vec<agent::ComponentRow>,
     show_review: bool,
     why: Option<(String, Vec<String>)>,
+    endpoint_url: String,
+    endpoint_credential: String,
+    endpoint_auth: String,
+    endpoint_insecure: bool,
+    endpoint_disclosure: Option<String>,
+    endpoint_message: String,
+    unsubscribe_confirm: Option<String>,
 }
 
 #[cfg(target_os = "android")]
@@ -255,6 +265,13 @@ impl FeedApp {
             component_rows: agent::proposed_component_rows(),
             show_review: false,
             why: None,
+            endpoint_url: String::new(),
+            endpoint_credential: String::new(),
+            endpoint_auth: "none".into(),
+            endpoint_insecure: false,
+            endpoint_disclosure: None,
+            endpoint_message: String::new(),
+            unsubscribe_confirm: None,
         }
     }
 
@@ -266,24 +283,53 @@ impl FeedApp {
 
     fn apply_ranking(&mut self) {
         let settings = self.engine.settings();
-        self.ranked = match &self.result {
+        let source_ranked = match &self.result {
             Some(result) => rank(&result.items, &settings.ranker_options(now_millis())),
             None => Vec::new(),
         };
+        // Extension-endpoint skeleton (§24): endpoint items render
+        // first, in the producer's skeleton order for the selected
+        // timeline window, with why-shown reasons as data. Paused/
+        // expired endpoints hide their items; skeleton-governed
+        // endpoints hide items the skeleton does not list.
+        let skeleton = endpoint::skeleton_index(settings.window_hours);
+        let mut ranked: Vec<FeedItem> = Vec::new();
+        let mut skeleton_rows: Vec<(usize, &agent::AgentRow)> = Vec::new();
+        for row in &self.agent_rows {
+            if let Some((order, _score, _reasons, _title)) = skeleton.entries.get(&row.id) {
+                skeleton_rows.push((*order, row));
+            }
+        }
+        skeleton_rows.sort_by_key(|(order, _)| *order);
+        let filter_allows_agent = |item: &FeedItem| match settings.source_filter {
+            SourceFilter::All | SourceFilter::Custom => true,
+            SourceFilter::Saved => settings.saved_keys.contains(&item.key()),
+            _ => false,
+        };
+        for (_order, row) in &skeleton_rows {
+            if filter_allows_agent(&row.item)
+                && !skeleton.hidden_callers.contains(&row.caller)
+                && !ranked.iter().any(|i| i.id == row.id)
+            {
+                ranked.push(row.item.clone());
+            }
+        }
+        self.ranked = ranked;
+        self.ranked.extend(source_ranked);
         // Published agent items (ontology spec v1) join the list
         // under All/Custom (and Saved when saved), inside the
         // timeline window, interleaved by publication time.
         let now = now_millis();
         let window_ms = settings.window_hours as i64 * 3_600_000;
         for row in &self.agent_rows {
+            if skeleton.entries.contains_key(&row.id)
+                || skeleton.hidden_callers.contains(&row.caller)
+                || skeleton.skeleton_callers.contains(&row.caller)
+            {
+                continue;
+            }
             let item = &row.item;
-            let saved = settings.saved_keys.contains(&item.key());
-            let filter_ok = match settings.source_filter {
-                SourceFilter::All | SourceFilter::Custom => true,
-                SourceFilter::Saved => saved,
-                _ => false,
-            };
-            if !filter_ok {
+            if !filter_allows_agent(item) {
                 continue;
             }
             if settings.source_filter != SourceFilter::Saved
@@ -291,10 +337,15 @@ impl FeedApp {
             {
                 continue;
             }
+            // Keep skeleton items pinned at the top.
+            let pinned = skeleton_rows.len().min(self.ranked.len());
             let pos = self
                 .ranked
                 .iter()
-                .position(|i| i.published_millis < item.published_millis)
+                .enumerate()
+                .skip(pinned)
+                .find(|(_, i)| i.published_millis < item.published_millis)
+                .map(|(idx, _)| idx)
                 .unwrap_or(self.ranked.len());
             self.ranked.insert(pos, item.clone());
         }
@@ -306,7 +357,6 @@ impl FeedApp {
             self.scroll_offset = 0.0;
         }
     }
-
     fn row_height(&self, item: &FeedItem) -> f32 {
         let width = self.viewport.0.max(280.0);
         let title_chars = ((width - 60.0) / 9.0).max(20.0) as usize;
@@ -391,13 +441,24 @@ impl FeedApp {
         let mut settings = self.engine.settings();
         let now_saved = settings.toggle_saved(&item.key());
         self.engine.update_settings(settings, true);
-        self.status_override = Some(if now_saved { "Saved".into() } else { "Removed from saved".into() });
+        self.status_override = Some(if now_saved {
+            "Saved".into()
+        } else {
+            "Removed from saved".into()
+        });
         self.apply_ranking();
     }
 
     fn show_why(&mut self, item: &FeedItem) {
         let settings = self.engine.settings();
         let mut lines = agent::why_shown(&item.id);
+        let skeleton = endpoint::skeleton_index(settings.window_hours);
+        if let Some((_order, score, reasons, title)) = skeleton.entries.get(&item.id) {
+            lines.insert(0, format!("Endpoint skeleton: {title} (score {score:.2})"));
+            for reason in reasons {
+                lines.insert(1, format!("Skeleton reason: {reason}"));
+            }
+        }
         if lines.is_empty() {
             // Source item: ranking record from local signals.
             lines.push(format!("Source: {} ({:?})", item.source, item.category));
@@ -410,7 +471,11 @@ impl FeedApp {
             if !matched.is_empty() {
                 lines.push(format!(
                     "Followed tag(s): {} — ranked before popular topics",
-                    matched.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ")
+                    matched
+                        .iter()
+                        .map(|t| format!("#{t}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 ));
             }
             if item.category == rustyfeed_core::Category::Mikroblog {
@@ -492,8 +557,7 @@ impl FeedApp {
                             format!("Imported {} feeds — tap Save.", urls.len());
                     }
                     "bundle_import" => {
-                        let summary =
-                            agent::import_bundle(&self.engine, body, "file-bundle");
+                        let summary = agent::import_bundle(&self.engine, body, "file-bundle");
                         self.status_override = Some(summary.clone());
                         self.settings_message = summary;
                         self.refresh_agent();
@@ -515,12 +579,12 @@ impl FeedApp {
             self.engine_version = version;
             self.result = result;
             self.refreshing = refreshing;
+            self.refresh_agent();
             self.apply_ranking();
             changed = true;
         }
         // Image results.
-        let images: Vec<(String, Vec<u8>)> =
-            self.image_results.lock().unwrap().drain(..).collect();
+        let images: Vec<(String, Vec<u8>)> = self.image_results.lock().unwrap().drain(..).collect();
         for (url, bytes) in images {
             self.images_pending.remove(&url);
             self.images.insert(url, decode_image(&bytes));
@@ -537,7 +601,9 @@ impl FeedApp {
         if texts.is_empty() || self.mode != Mode::Settings {
             return false;
         }
-        let Some(field) = self.focused else { return false };
+        let Some(field) = self.focused else {
+            return false;
+        };
         for text in texts {
             match text.as_str() {
                 "\x08" => {
@@ -571,6 +637,8 @@ impl FeedApp {
             Field::WykopSecret => &self.draft.wykop_app_secret,
             Field::GenericUrls => &self.draft.generic_urls_raw,
             Field::MuteWords => &self.draft.mute_words_raw,
+            Field::EndpointUrl => &self.endpoint_url,
+            Field::EndpointCredential => &self.endpoint_credential,
         }
     }
 
@@ -582,6 +650,8 @@ impl FeedApp {
             Field::WykopSecret => &mut self.draft.wykop_app_secret,
             Field::GenericUrls => &mut self.draft.generic_urls_raw,
             Field::MuteWords => &mut self.draft.mute_words_raw,
+            Field::EndpointUrl => &mut self.endpoint_url,
+            Field::EndpointCredential => &mut self.endpoint_credential,
         }
     }
 
@@ -627,9 +697,7 @@ impl FeedApp {
             .iter()
             .map(|i| i.image_url.clone())
             .filter(|u| {
-                !u.is_empty()
-                    && !self.images.contains_key(u)
-                    && !self.images_pending.contains(u)
+                !u.is_empty() && !self.images.contains_key(u) && !self.images_pending.contains(u)
             })
             .take(12)
             .collect();
@@ -723,7 +791,7 @@ impl FeedApp {
         }
         let target = pan.start_offset + pan.dy;
         if self.mode == Mode::Settings {
-            self.settings_offset = target.clamp(-3400.0, 0.0);
+            self.settings_offset = target.clamp(-5600.0, 0.0);
         } else {
             self.scroll_offset = target.clamp(self.min_scroll_offset(), 0.0);
         }
@@ -731,10 +799,9 @@ impl FeedApp {
 
     fn apply_scroll_delta(&mut self, ddy: f32) {
         if self.mode == Mode::Settings {
-            self.settings_offset = (self.settings_offset + ddy).clamp(-3400.0, 0.0);
+            self.settings_offset = (self.settings_offset + ddy).clamp(-5600.0, 0.0);
         } else {
-            self.scroll_offset =
-                (self.scroll_offset + ddy).clamp(self.min_scroll_offset(), 0.0);
+            self.scroll_offset = (self.scroll_offset + ddy).clamp(self.min_scroll_offset(), 0.0);
         }
     }
 
@@ -778,7 +845,11 @@ impl FeedApp {
         let settings = self.engine.settings();
         let Some(result) = &self.result else {
             return (
-                if self.refreshing { "Loading…".into() } else { "Not loaded yet".into() },
+                if self.refreshing {
+                    "Loading…".into()
+                } else {
+                    "Not loaded yet".into()
+                },
                 false,
             );
         };
@@ -787,7 +858,10 @@ impl FeedApp {
             status.push_str("Refreshing…  ");
         }
         if result.last_fetched_at_millis > 0 {
-            status.push_str(&format!("Updated {}", relative_time(result.last_fetched_at_millis)));
+            status.push_str(&format!(
+                "Updated {}",
+                relative_time(result.last_fetched_at_millis)
+            ));
             if result.any_stale {
                 status.push_str(" (offline copy)");
             }
@@ -799,6 +873,12 @@ impl FeedApp {
             }
             status.push_str(error);
         }
+        for line in &result.endpoint_status {
+            if !status.trim().is_empty() {
+                status.push('\n');
+            }
+            status.push_str(line);
+        }
         if settings.wykop_enabled && !settings.wykop_api_configured() {
             if !status.trim().is_empty() {
                 status.push('\n');
@@ -807,7 +887,10 @@ impl FeedApp {
                 "Mikroblog needs your Wykop API key/secret (Settings) — news RSS works without it.",
             );
         }
-        (status.trim().to_string(), !result.errors.is_empty())
+        (
+            status.trim().to_string(),
+            !result.errors.is_empty() || !result.endpoint_status.is_empty(),
+        )
     }
 
     fn empty_text(&self) -> Option<String> {
@@ -825,7 +908,9 @@ impl FeedApp {
             }
             Some(result) => {
                 if result.no_sources {
-                    Some("No sources enabled.\nOpen Settings to turn on Reddit and/or Wykop.".into())
+                    Some(
+                        "No sources enabled.\nOpen Settings to turn on Reddit/Wykop or subscribe to an extension endpoint.".into(),
+                    )
                 } else if !result.errors.is_empty() {
                     Some(
                         "Could not load the feed and no offline copy is cached yet.\nCheck the connection and tap Refresh."
@@ -905,7 +990,11 @@ impl FeedApp {
         if bottom_spacer > 0.0 {
             list_inner = list_inner.child(div().h(px(bottom_spacer)).flex_shrink_0());
         }
-        let mut list_area = div().flex_1().relative().overflow_hidden().child(list_inner);
+        let mut list_area = div()
+            .flex_1()
+            .relative()
+            .overflow_hidden()
+            .child(list_inner);
         if let Some(empty) = self.empty_text() {
             list_area = list_area.child(
                 div()
@@ -945,7 +1034,11 @@ impl FeedApp {
                     )
                     .child(self.chip(
                         "refresh".into(),
-                        if self.refreshing { "Refreshing…".into() } else { "Refresh".into() },
+                        if self.refreshing {
+                            "Refreshing…".into()
+                        } else {
+                            "Refresh".into()
+                        },
                         "Refresh feed".into(),
                         false,
                         cx,
@@ -956,26 +1049,26 @@ impl FeedApp {
                             }
                         },
                     ))
-                    .children(if self.quarantine_rows.is_empty()
-                        && self.component_rows.is_empty()
-                    {
-                        Vec::new()
-                    } else {
-                        vec![self.chip(
-                            "open-review".into(),
-                            format!(
-                                "Review ({})",
-                                self.quarantine_rows.len() + self.component_rows.len()
-                            ),
-                            "Review quarantined agent items and proposed components".into(),
-                            self.show_review,
-                            cx,
-                            |this| {
-                                this.show_review = !this.show_review;
-                                this.scroll_offset = 0.0;
-                            },
-                        )]
-                    })
+                    .children(
+                        if self.quarantine_rows.is_empty() && self.component_rows.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![self.chip(
+                                "open-review".into(),
+                                format!(
+                                    "Review ({})",
+                                    self.quarantine_rows.len() + self.component_rows.len()
+                                ),
+                                "Review quarantined agent items and proposed components".into(),
+                                self.show_review,
+                                cx,
+                                |this| {
+                                    this.show_review = !this.show_review;
+                                    this.scroll_offset = 0.0;
+                                },
+                            )]
+                        },
+                    )
                     .child(self.chip(
                         "open-settings".into(),
                         "Settings".into(),
@@ -992,7 +1085,11 @@ impl FeedApp {
                     .pt_2()
                     .pb_2()
                     .text_sm()
-                    .text_color(rgb(if status_is_error { COLOR_ERROR } else { COLOR_MUTED }))
+                    .text_color(rgb(if status_is_error {
+                        COLOR_ERROR
+                    } else {
+                        COLOR_MUTED
+                    }))
                     .child(status),
             )
             .children(self.why.clone().map(|(title, lines)| {
@@ -1434,7 +1531,12 @@ impl FeedApp {
         }
     }
 
-    fn render_row(&self, index: usize, item: &FeedItem, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn render_row(
+        &self,
+        index: usize,
+        item: &FeedItem,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let settings = self.engine.settings();
         let saved = settings.saved_keys.contains(&item.key());
         let read = settings.read_keys.contains(&item.key());
@@ -1448,7 +1550,11 @@ impl FeedApp {
             meta.push_str(&format!("  ·  @{}", item.author));
         }
         if item.score != 0 {
-            meta.push_str(&format!("  ·  {}{}", if item.score > 0 { "+" } else { "" }, item.score));
+            meta.push_str(&format!(
+                "  ·  {}{}",
+                if item.score > 0 { "+" } else { "" },
+                item.score
+            ));
         }
         for tag in &item.tags {
             if !meta.contains(&format!("#{tag}")) {
@@ -1473,7 +1579,10 @@ impl FeedApp {
         let mut row = div()
             .id(ElementId::Name(format!("row-{index}").into()))
             .role(gpui::Role::Button)
-            .aria_label(format!("{}, {}. Tap opens, long press saves.", item.title, meta))
+            .aria_label(format!(
+                "{}, {}. Tap opens, long press saves.",
+                item.title, meta
+            ))
             .relative()
             .flex_shrink_0()
             .flex()
@@ -1516,25 +1625,17 @@ impl FeedApp {
         }
         if component.is_none() && settings.images_enabled {
             if let Some(Some(image)) = self.images.get(&item.image_url) {
-                row = row.child(
-                    img(image.clone())
-                        .mt_2()
-                        .w_full()
-                        .h(px(180.0))
-                        .rounded_lg(),
-                );
+                row = row.child(img(image.clone()).mt_2().w_full().h(px(180.0)).rounded_lg());
             }
         }
-        row = row.child(
-            div().flex().flex_row().pt_2().child(self.chip(
-                format!("why-{index}"),
-                "Why shown".into(),
-                "Why is this shown".into(),
-                false,
-                cx,
-                move |this| this.show_why(&why_item),
-            )),
-        );
+        row = row.child(div().flex().flex_row().pt_2().child(self.chip(
+            format!("why-{index}"),
+            "Why shown".into(),
+            "Why is this shown".into(),
+            false,
+            cx,
+            move |this| this.show_why(&why_item),
+        )));
         row.on_click(cx.listener(move |this, _ev, _win, cx| {
             this.open_item(&click_item);
             cx.notify();
@@ -1549,9 +1650,7 @@ impl FeedApp {
                         if phase != DispatchPhase::Bubble {
                             return;
                         }
-                        if ev.phase == TouchPhase::Started
-                            && bounds.contains(&ev.start_position)
-                        {
+                        if ev.phase == TouchPhase::Started && bounds.contains(&ev.start_position) {
                             let item = long_item.clone();
                             let _ = weak.update(cx, |this, cx| {
                                 this.toggle_saved(&item);
@@ -1651,7 +1750,11 @@ impl FeedApp {
                     .bg(rgb(COLOR_CARD))
                     .border_1()
                     .border_color(rgb(if focused { COLOR_ACCENT } else { 0x333333 }))
-                    .text_color(rgb(if value.is_empty() { COLOR_MUTED } else { COLOR_TEXT }))
+                    .text_color(rgb(if value.is_empty() {
+                        COLOR_MUTED
+                    } else {
+                        COLOR_TEXT
+                    }))
                     .child(display)
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                         this.focused = Some(field);
@@ -1704,6 +1807,276 @@ impl FeedApp {
             ));
         }
         row
+    }
+
+    fn render_endpoint_settings(&mut self, cx: &mut Context<Self>) -> Div {
+        let subs = endpoint::subscriptions();
+        let now = now_millis();
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .child(self.heading("Extension endpoints (JSON-LD feed document)"))
+            .child(self.note(
+                "Subscribe to a shared rf:FeedDocument (FEED-SPEC §24, static profile): an agent service or static HTTPS file maintains the document; rustyfeed fetches it with conditional GET, runs every item through the publish gate (auto+quarantine), proposes component definitions for your approval, and renders the skeleton in order. No background polling — fetch on panel open or Refresh.",
+            ))
+            .child(self.text_field(
+                Field::EndpointUrl,
+                "Endpoint URL (https)",
+                "https://feed.example.com/main.jsonld",
+                false,
+                cx,
+            ));
+        let mut auth_row = div().flex().flex_row().flex_wrap().gap_2().pt_3();
+        for (value, label) in [
+            ("none", "No auth"),
+            ("bearer", "Bearer token"),
+            ("basic", "Basic user:pass"),
+        ] {
+            let selected = self.endpoint_auth == value;
+            auth_row = auth_row.child(self.chip(
+                format!("endpoint-auth-{value}"),
+                label.into(),
+                format!("Endpoint auth {label}"),
+                selected,
+                cx,
+                move |this| {
+                    this.endpoint_auth = value.to_string();
+                    this.endpoint_disclosure = None;
+                },
+            ));
+        }
+        section = section.child(auth_row);
+        if self.endpoint_auth != "none" {
+            section = section.child(self.text_field(
+                Field::EndpointCredential,
+                if self.endpoint_auth == "bearer" {
+                    "Bearer token (stored on this device only)"
+                } else {
+                    "Basic credential user:password (stored on this device only)"
+                },
+                "credential",
+                true,
+                cx,
+            ));
+        }
+        section = section
+            .child(self.toggle_row(
+                "endpoint-insecure",
+                "Allow insecure-local HTTP (loopback/LAN only)",
+                self.endpoint_insecure,
+                cx,
+                |this| {
+                    this.endpoint_insecure = !this.endpoint_insecure;
+                    this.endpoint_disclosure = None;
+                },
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .pt_3()
+                    .child(self.chip(
+                        "endpoint-review".into(),
+                        "Review subscription".into(),
+                        "Review endpoint subscription and privacy disclosure".into(),
+                        self.endpoint_disclosure.is_some(),
+                        cx,
+                        |this| {
+                            match endpoint::review_subscription(
+                                &this.endpoint_url,
+                                &this.endpoint_auth,
+                                &this.endpoint_credential,
+                                this.endpoint_insecure,
+                            ) {
+                                Ok((_parsed, disclosure)) => {
+                                    this.endpoint_disclosure = Some(disclosure);
+                                    this.endpoint_message.clear();
+                                }
+                                Err(message) => {
+                                    this.endpoint_disclosure = None;
+                                    this.endpoint_message = message;
+                                }
+                            }
+                            this.focused = None;
+                            platform_hide_keyboard();
+                        },
+                    )),
+            );
+        if let Some(disclosure) = self.endpoint_disclosure.clone() {
+            section = section.child(self.note(&disclosure)).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .pt_2()
+                    .child(self.chip(
+                        "endpoint-confirm".into(),
+                        "Confirm subscribe".into(),
+                        "Confirm endpoint subscription".into(),
+                        true,
+                        cx,
+                        |this| match endpoint::subscribe(
+                            &this.endpoint_url,
+                            &this.endpoint_auth,
+                            &this.endpoint_credential,
+                            this.endpoint_insecure,
+                        ) {
+                            Ok(_id) => {
+                                this.endpoint_message =
+                                    "Subscribed — fetching the document now.".into();
+                                this.endpoint_url.clear();
+                                this.endpoint_credential.clear();
+                                this.endpoint_disclosure = None;
+                                this.engine.refresh(true);
+                            }
+                            Err(message) => {
+                                this.endpoint_message = message;
+                            }
+                        },
+                    ))
+                    .child(self.chip(
+                        "endpoint-cancel".into(),
+                        "Cancel".into(),
+                        "Cancel endpoint subscription".into(),
+                        false,
+                        cx,
+                        |this| this.endpoint_disclosure = None,
+                    )),
+            );
+        }
+        if !self.endpoint_message.is_empty() {
+            section = section.child(
+                div()
+                    .pt_2()
+                    .text_sm()
+                    .text_color(rgb(COLOR_ERROR))
+                    .child(self.endpoint_message.clone()),
+            );
+        }
+        for sub in subs {
+            let state = sub.display_state(now);
+            let pause_id = sub.id.clone();
+            let refresh_id = sub.id.clone();
+            let unsub_id = sub.id.clone();
+            let confirming = self.unsubscribe_confirm.as_deref() == Some(sub.id.as_str());
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded_lg()
+                .bg(rgb(COLOR_CARD))
+                .px_4()
+                .py_3()
+                .mt_3()
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(format!("{} · {state}", sub.title)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(COLOR_MUTED))
+                        .child(sub.redacted_url()),
+                )
+                .child(div().text_xs().text_color(rgb(COLOR_MUTED)).child(format!(
+                    "auth {} · {} published · {} quarantined · {} rejected · {} components proposed{}",
+                    sub.auth,
+                    sub.published,
+                    sub.quarantined,
+                    sub.rejected,
+                    sub.components_proposed,
+                    if sub.allow_insecure_local {
+                        " · insecure-local"
+                    } else {
+                        ""
+                    }
+                )));
+            if !sub.error.is_empty() {
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(COLOR_ERROR))
+                        .child(sub.error.clone()),
+                );
+            }
+            if !sub.audit.is_empty() {
+                let tail: Vec<String> = sub.audit.iter().rev().take(3).cloned().collect();
+                card = card.child(self.note(&format!("Endpoint audit:\n{}", tail.join("\n"))));
+            }
+            let paused = sub.paused;
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .pt_2()
+                    .child(self.chip(
+                        format!("endpoint-pause-{}", sub.id),
+                        if paused {
+                            "Resume".into()
+                        } else {
+                            "Pause".into()
+                        },
+                        if paused {
+                            "Resume endpoint".into()
+                        } else {
+                            "Pause endpoint".into()
+                        },
+                        paused,
+                        cx,
+                        move |this| {
+                            endpoint::set_paused(&pause_id, !paused);
+                            if paused {
+                                this.engine.refresh(true);
+                            }
+                            this.refresh_agent();
+                            this.apply_ranking();
+                        },
+                    ))
+                    .child(self.chip(
+                        format!("endpoint-refresh-{}", sub.id),
+                        "Refresh".into(),
+                        "Refresh endpoint now".into(),
+                        false,
+                        cx,
+                        move |this| {
+                            endpoint::request_refresh(&refresh_id);
+                            this.engine.refresh(true);
+                        },
+                    ))
+                    .child(self.chip(
+                        format!("endpoint-unsubscribe-{}", sub.id),
+                        if confirming {
+                            "Confirm unsubscribe".into()
+                        } else {
+                            "Unsubscribe".into()
+                        },
+                        "Unsubscribe endpoint, delete cache and credentials".into(),
+                        confirming,
+                        cx,
+                        move |this| {
+                            if this.unsubscribe_confirm.as_deref() == Some(unsub_id.as_str()) {
+                                endpoint::unsubscribe(&unsub_id);
+                                this.unsubscribe_confirm = None;
+                                this.endpoint_message =
+                                    "Unsubscribed — cache, credentials and its items removed."
+                                        .into();
+                                this.refresh_agent();
+                                this.apply_ranking();
+                            } else {
+                                this.unsubscribe_confirm = Some(unsub_id.clone());
+                            }
+                        },
+                    )),
+            );
+            section = section.child(card);
+        }
+        section
     }
 
     fn render_settings(&mut self, cx: &mut Context<Self>) -> Div {
@@ -1975,6 +2348,7 @@ impl FeedApp {
                 }
                 section
             }))
+            .child(self.render_endpoint_settings(cx))
             .child(self.note(
                 "Privacy: this companion is the only rustyhome app with the INTERNET permission, and it uses it solely to fetch the feeds above. No accounts, no tracking, no ads. Items are cached on-device for offline reading; tapping an item opens it in your browser.",
             ));

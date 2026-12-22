@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const USER_AGENT: &str = "rustyhome-feed/0.3.0 (Android companion; public RSS reader)";
+pub const USER_AGENT: &str = "rustyhome-feed/0.5.0 (Android companion; public RSS reader)";
 pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -27,7 +27,26 @@ pub struct HttpResponse {
     pub code: i32,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    pub content_type: Option<String>,
+    pub cache_control: Option<String>,
+    pub retry_after: Option<String>,
+    /// Final URL after redirects (manual redirect handling in
+    /// the Java bridge; empty when unknown).
+    pub final_url: String,
     pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        match name.to_lowercase().as_str() {
+            "etag" => self.etag.as_deref(),
+            "last-modified" => self.last_modified.as_deref(),
+            "content-type" => self.content_type.as_deref(),
+            "cache-control" => self.cache_control.as_deref(),
+            "retry-after" => self.retry_after.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 /// Synchronous HTTP, implemented by the Java bridge on Android.
@@ -49,6 +68,9 @@ pub struct FeedResult {
     pub any_stale: bool,
     pub no_sources: bool,
     pub last_fetched_at_millis: i64,
+    /// Extension-endpoint status lines (§24): stale/expired/
+    /// error states and gate counts, shown in the panel status.
+    pub endpoint_status: Vec<String>,
 }
 
 struct SourceResult {
@@ -210,21 +232,41 @@ impl Engine {
             }
         }
         let sources = settings.sources();
-        if sources.is_empty() {
-            self.deliver(FeedResult { no_sources: true, ..Default::default() });
+        let has_endpoints = crate::endpoint::has_subscriptions();
+        if sources.is_empty() && !has_endpoints {
+            self.deliver(FeedResult {
+                no_sources: true,
+                ..Default::default()
+            });
             return;
         }
         // Instant cached snapshot first (offline-first UI).
-        if let Some(snapshot) = self.collect(&sources, true, &settings, false) {
-            if !snapshot.items.is_empty() {
-                self.deliver(snapshot);
+        if !sources.is_empty() {
+            if let Some(snapshot) = self.collect(&sources, true, &settings, false) {
+                if !snapshot.items.is_empty() {
+                    self.deliver(snapshot);
+                }
             }
         }
         self.set_refreshing(true);
-        let result = self.collect(&sources, false, &settings, force);
-        if let Some(result) = result {
-            self.deliver(result);
-        }
+        let mut result = if sources.is_empty() {
+            FeedResult::default()
+        } else {
+            self.collect(&sources, false, &settings, force)
+                .unwrap_or_default()
+        };
+        self.deliver(result.clone());
+        // Extension endpoints (§24 static profile): conditional
+        // GET, gate import; status lines join the panel status.
+        result.endpoint_status = crate::endpoint::refresh_all(
+            self,
+            &self.http,
+            &settings,
+            force,
+            self.local_offset_minutes,
+        );
+        result.no_sources = sources.is_empty() && !has_endpoints;
+        self.deliver(result);
         self.set_refreshing(false);
     }
 
@@ -273,6 +315,7 @@ impl Engine {
             any_stale,
             no_sources: false,
             last_fetched_at_millis: last_fetched,
+            endpoint_status: Vec::new(),
         })
     }
 
@@ -309,7 +352,11 @@ impl Engine {
     fn wykop_auth_token(&self) -> Result<String, String> {
         let (key, secret, token) = {
             let st = self.state.lock().unwrap();
-            (st.wykop_creds.0.clone(), st.wykop_creds.1.clone(), st.wykop_token.clone())
+            (
+                st.wykop_creds.0.clone(),
+                st.wykop_creds.1.clone(),
+                st.wykop_token.clone(),
+            )
         };
         if !token.is_empty() {
             return Ok(token);
@@ -330,7 +377,11 @@ impl Engine {
             return Err(format!(
                 "Wykop API auth HTTP {}{} — check app key/secret in Settings",
                 resp.code,
-                if msg.is_empty() { String::new() } else { format!(" ({msg})") }
+                if msg.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({msg})")
+                }
             ));
         }
         let token = wykop::token_from_auth(&text);
@@ -390,15 +441,31 @@ impl Engine {
         self.fetch_network(source, entry, now)
     }
 
-    fn fetch_network(&self, source: &FeedSource, entry: Option<CacheEntry>, now: i64) -> SourceResult {
+    fn fetch_network(
+        &self,
+        source: &FeedSource,
+        entry: Option<CacheEntry>,
+        now: i64,
+    ) -> SourceResult {
         match self.fetch_network_inner(source, &entry, now) {
             Ok(result) => result,
             Err(message) => {
                 // Record the attempt so the rate floor covers failures.
                 if let Some(entry) = &entry {
-                    self.write_meta(source, entry.fetched_at, now, entry.etag.as_deref(), entry.last_modified.as_deref());
-                    if let Some(cached) = self.parse_cached(source, entry, Some(message.clone()), true) {
-                        return SourceResult { did_network: true, ..cached };
+                    self.write_meta(
+                        source,
+                        entry.fetched_at,
+                        now,
+                        entry.etag.as_deref(),
+                        entry.last_modified.as_deref(),
+                    );
+                    if let Some(cached) =
+                        self.parse_cached(source, entry, Some(message.clone()), true)
+                    {
+                        return SourceResult {
+                            did_network: true,
+                            ..cached
+                        };
                     }
                 } else {
                     self.write_meta(source, 0, now, None, None);
@@ -454,7 +521,13 @@ impl Engine {
         if resp.code == 304 {
             if let Some(entry) = entry {
                 if entry.body.is_some() {
-                    self.write_meta(source, now, now, entry.etag.as_deref(), entry.last_modified.as_deref());
+                    self.write_meta(
+                        source,
+                        now,
+                        now,
+                        entry.etag.as_deref(),
+                        entry.last_modified.as_deref(),
+                    );
                     let refreshed = CacheEntry {
                         body: entry.body.clone(),
                         fetched_at: now,
@@ -479,7 +552,10 @@ impl Engine {
             self.state.lock().unwrap().wykop_token.clear();
         }
         if resp.code == 429 {
-            return Err(format!("{}: HTTP 429 (rate limited by {})", source.label, source.label));
+            return Err(format!(
+                "{}: HTTP 429 (rate limited by {})",
+                source.label, source.label
+            ));
         }
         if !(200..300).contains(&resp.code) {
             // Wykop API error bodies carry a message worth showing.
@@ -493,7 +569,11 @@ impl Engine {
                 source.label,
                 resp.code,
                 source.label,
-                if detail.is_empty() { String::new() } else { format!(" ({detail})") }
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({detail})")
+                }
             ));
         }
         if resp.body.len() > MAX_BODY_BYTES {
@@ -502,7 +582,13 @@ impl Engine {
         let items = self
             .parse_source(source, &resp.body)
             .map_err(|e| format!("{}: unreadable feed ({e})", source.label))?;
-        self.write_cache(source, &resp.body, now, resp.etag.as_deref(), resp.last_modified.as_deref());
+        self.write_cache(
+            source,
+            &resp.body,
+            now,
+            resp.etag.as_deref(),
+            resp.last_modified.as_deref(),
+        );
         Ok(SourceResult {
             items,
             error: None,
@@ -540,16 +626,24 @@ impl Engine {
     }
 
     fn body_file(&self, source: &FeedSource) -> PathBuf {
-        self.cache_dir.join(format!("{}.xml", Self::cache_key(source)))
+        self.cache_dir
+            .join(format!("{}.xml", Self::cache_key(source)))
     }
     fn meta_file(&self, source: &FeedSource) -> PathBuf {
-        self.cache_dir.join(format!("{}.meta", Self::cache_key(source)))
+        self.cache_dir
+            .join(format!("{}.meta", Self::cache_key(source)))
     }
 
     fn read_cache(&self, source: &FeedSource) -> Option<CacheEntry> {
         let meta = read_properties(&self.meta_file(source));
-        let fetched_at = meta.get("fetchedAt").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-        let last_attempt = meta.get("lastAttemptAt").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let fetched_at = meta
+            .get("fetchedAt")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+        let last_attempt = meta
+            .get("lastAttemptAt")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
         let body_path = self.body_file(source);
         if !body_path.is_file() {
             if last_attempt <= 0 {
@@ -576,17 +670,35 @@ impl Engine {
         })
     }
 
-    fn write_cache(&self, source: &FeedSource, body: &[u8], now: i64, etag: Option<&str>, last_modified: Option<&str>) {
+    fn write_cache(
+        &self,
+        source: &FeedSource,
+        body: &[u8],
+        now: i64,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) {
         let _ = std::fs::create_dir_all(&self.cache_dir);
-        let tmp = self.cache_dir.join(format!("{}.tmp", Self::cache_key(source)));
-        if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, self.body_file(source)).is_err() {
+        let tmp = self
+            .cache_dir
+            .join(format!("{}.tmp", Self::cache_key(source)));
+        if std::fs::write(&tmp, body).is_ok()
+            && std::fs::rename(&tmp, self.body_file(source)).is_err()
+        {
             let _ = std::fs::write(self.body_file(source), body);
             let _ = std::fs::remove_file(&tmp);
         }
         self.write_meta(source, now, now, etag, last_modified);
     }
 
-    fn write_meta(&self, source: &FeedSource, fetched_at: i64, last_attempt: i64, etag: Option<&str>, last_modified: Option<&str>) {
+    fn write_meta(
+        &self,
+        source: &FeedSource,
+        fetched_at: i64,
+        last_attempt: i64,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) {
         let _ = std::fs::create_dir_all(&self.cache_dir);
         let mut text = String::from("#rustyhome feed cache\n");
         text.push_str(&format!("url={}\n", escape_property(&source.url)));
@@ -604,13 +716,19 @@ impl Engine {
 
 fn min_network_gap_millis(kind: Kind) -> i64 {
     // Reddit unauthenticated RSS: roughly one request/minute.
-    if kind == Kind::Reddit { 60_000 } else { 30_000 }
+    if kind == Kind::Reddit {
+        60_000
+    } else {
+        30_000
+    }
 }
 
 /// Java `Properties` file subset: key=value lines, \-escapes.
 fn read_properties(path: &PathBuf) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    let Ok(text) = std::fs::read_to_string(path) else { return out };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return out;
+    };
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with('!') {

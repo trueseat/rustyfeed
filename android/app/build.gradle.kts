@@ -14,8 +14,8 @@ android {
         // Literal version info (F-Droid checkupdates reads these,
         // never runs Gradle). Scheme mirrors rustyhome:
         // versionCode = major*10000 + minor*100 + patch.
-        versionCode = 400
-        versionName = "0.4.0"
+        versionCode = 500
+        versionName = "0.5.0"
         // Rust/GPUI native library, same ABI as rustyhome.
         ndk {
             abiFilters += listOf("arm64-v8a")

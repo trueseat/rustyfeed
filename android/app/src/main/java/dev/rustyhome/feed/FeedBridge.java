@@ -207,52 +207,111 @@ public final class FeedBridge {
 
     // ---- HTTP (system TLS; caps/timeouts as the Java build) ----
 
-    private static final int MAX_BODY_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+    private static final class TooLargeException extends Exception {
+        TooLargeException(String message) { super(message); }
+    }
 
     /**
      * Synchronous request on the caller's (Rust worker) thread.
-     * Returns "code\nETag\nLast-Modified\nbase64(body)" or
-     * "ERR\nmessage". Headers arrive as "name\tvalue" lines.
+     * Manual redirect handling (max 5, no HTTPS downgrade,
+     * Authorization stripped on host change) so the endpoint
+     * client can enforce FEED-SPEC §24.4. Returns
+     * "code\nETag\nLast-Modified\nContent-Type\nCache-Control\n
+     * Retry-After\nfinalUrl\nbase64(body)" or
+     * "ERR\nkind\nmessage". Headers arrive as "name\tvalue" lines;
+     * X-Rustyfeed-Allow-Insecure-Local is an internal flag for a
+     * user-marked loopback/LAN HTTP endpoint and is never sent.
      */
     public static String http(String method, String url, String headers, String body) {
-        HttpURLConnection conn = null;
-        try {
-            if (!url.startsWith("https://")) {
-                return "ERR\nrefusing non-HTTPS feed URL";
-            }
-            conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
-            conn.setConnectTimeout(10_000);
-            conn.setReadTimeout(15_000);
-            conn.setRequestMethod(method);
-            conn.setInstanceFollowRedirects(true);
-            if (headers != null) {
-                for (String line : headers.split("\n")) {
-                    int tab = line.indexOf('\t');
-                    if (tab > 0) {
-                        conn.setRequestProperty(line.substring(0, tab), line.substring(tab + 1));
-                    }
+        boolean allowInsecureLocal = false;
+        java.util.LinkedHashMap<String, String> requestHeaders =
+                new java.util.LinkedHashMap<>();
+        if (headers != null) {
+            for (String line : headers.split("\n")) {
+                int tab = line.indexOf('\t');
+                if (tab <= 0) continue;
+                String name = line.substring(0, tab);
+                String value = line.substring(tab + 1);
+                if ("X-Rustyfeed-Allow-Insecure-Local".equals(name)) {
+                    allowInsecureLocal = "1".equals(value);
+                } else {
+                    requestHeaders.put(name, value);
                 }
             }
-            if (body != null && !body.isEmpty()) {
-                conn.setDoOutput(true);
-                conn.getOutputStream().write(body.getBytes(StandardCharsets.UTF_8));
-            }
-            int code = conn.getResponseCode();
-            InputStream in = code >= 200 && code < 300
-                    ? conn.getInputStream() : conn.getErrorStream();
-            byte[] bytes = in == null ? new byte[0] : readCapped(in);
-            String etag = conn.getHeaderField("ETag");
-            String lastModified = conn.getHeaderField("Last-Modified");
-            return code + "\n" + (etag == null ? "" : etag) + "\n"
-                    + (lastModified == null ? "" : lastModified) + "\n"
-                    + Base64.encodeToString(bytes, Base64.NO_WRAP);
-        } catch (Exception e) {
-            String message = e.getMessage();
-            return "ERR\n" + (message == null || message.isEmpty()
-                    ? e.getClass().getSimpleName() : message);
-        } finally {
-            if (conn != null) conn.disconnect();
         }
+        String currentUrl = url;
+        for (int redirect = 0; redirect <= 5; redirect++) {
+            HttpURLConnection conn = null;
+            try {
+                boolean https = currentUrl.startsWith("https://");
+                boolean http = currentUrl.startsWith("http://");
+                if (!https && !(http && allowInsecureLocal)) {
+                    return "ERR\ninsecure\nrefusing non-HTTPS feed URL";
+                }
+                conn = (HttpURLConnection) URI.create(currentUrl).toURL().openConnection();
+                conn.setConnectTimeout(10_000);
+                conn.setReadTimeout(15_000);
+                conn.setRequestMethod(method);
+                conn.setInstanceFollowRedirects(false);
+                for (Map.Entry<String, String> header : requestHeaders.entrySet()) {
+                    conn.setRequestProperty(header.getKey(), header.getValue());
+                }
+                if (body != null && !body.isEmpty()) {
+                    conn.setDoOutput(true);
+                    conn.getOutputStream().write(body.getBytes(StandardCharsets.UTF_8));
+                }
+                int code = conn.getResponseCode();
+                if (code >= 300 && code < 400 && "GET".equals(method)) {
+                    String location = conn.getHeaderField("Location");
+                    if (location == null || location.isEmpty()) {
+                        // Fall through and return the 3xx as-is.
+                    } else {
+                        if (redirect == 5) {
+                            return "ERR\nnetwork\ntoo many redirects";
+                        }
+                        String next = URI.create(currentUrl).resolve(location).toString();
+                        if (currentUrl.startsWith("https://") && next.startsWith("http://")) {
+                            return "ERR\ninsecure\nrefusing HTTPS downgrade redirect";
+                        }
+                        String currentHost = URI.create(currentUrl).getHost();
+                        String nextHost = URI.create(next).getHost();
+                        if (currentHost == null || !currentHost.equalsIgnoreCase(
+                                nextHost == null ? "" : nextHost)) {
+                            requestHeaders.remove("Authorization");
+                        }
+                        currentUrl = next;
+                        continue;
+                    }
+                }
+                InputStream in = code >= 200 && code < 300
+                        ? conn.getInputStream() : conn.getErrorStream();
+                byte[] bytes = in == null ? new byte[0] : readCapped(in);
+                return code + "\n"
+                        + headerOrEmpty(conn, "ETag") + "\n"
+                        + headerOrEmpty(conn, "Last-Modified") + "\n"
+                        + headerOrEmpty(conn, "Content-Type") + "\n"
+                        + headerOrEmpty(conn, "Cache-Control") + "\n"
+                        + headerOrEmpty(conn, "Retry-After") + "\n"
+                        + currentUrl + "\n"
+                        + Base64.encodeToString(bytes, Base64.NO_WRAP);
+            } catch (TooLargeException e) {
+                return "ERR\ntoo-large\n" + e.getMessage();
+            } catch (Exception e) {
+                String message = e.getMessage();
+                return "ERR\nnetwork\n" + (message == null || message.isEmpty()
+                        ? e.getClass().getSimpleName() : message);
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return "ERR\nnetwork\ntoo many redirects";
+    }
+
+    private static String headerOrEmpty(HttpURLConnection conn, String name) {
+        String value = conn.getHeaderField(name);
+        return value == null ? "" : value.replace("\n", " ").replace("\r", " ");
     }
 
     private static byte[] readCapped(InputStream in) throws Exception {
@@ -262,7 +321,7 @@ public final class FeedBridge {
         while ((n = in.read(buf)) >= 0) {
             out.write(buf, 0, n);
             if (out.size() > MAX_BODY_BYTES) {
-                throw new Exception("feed larger than 2 MB, refusing");
+                throw new TooLargeException("response larger than 8 MB, refusing");
             }
         }
         return out.toByteArray();
@@ -280,7 +339,7 @@ public final class FeedBridge {
             conn.setConnectTimeout(8_000);
             conn.setReadTimeout(10_000);
             conn.setRequestProperty("User-Agent",
-                    "rustyhome-feed/0.3.0 (Android companion; public RSS reader)");
+                    "rustyhome-feed/0.5.0 (Android companion; public RSS reader)");
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) return "";
             BitmapFactory.Options opts = new BitmapFactory.Options();

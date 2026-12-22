@@ -403,7 +403,8 @@ adapters (JSON Feed/Atom) out. No federation, relays or inbox.
   guideline reference); the client fetches, gate-validates and
   renders it — designed in §24 (discovery, conditional GET,
   auth, signing, action companion endpoint, static hosting
-  profile; design only, not yet implemented). rustyhome itself
+  profile; static-profile client implemented in 0.5.0).
+  rustyhome itself
   stays offline; only rustyfeed (the companion) has `INTERNET`.
 
 Import adapters: RSS/Atom/JSON Feed/OPML (done), Wykop API, Reddit;
@@ -1399,8 +1400,9 @@ the same MCP-shaped local interface (§10).
 
 ## 24. Extension endpoint protocol — shared JSON-LD feed document
 
-Design only (owner decision 2026-12-21: design in spec first, no
-implementation yet). This section specifies the remote/shared
+Static-profile client implemented in rustyfeed 0.5.0
+(owner decision 2026-12-22; signing §24.6 and the action
+companion endpoint §24.9 remain design-only). This section specifies the remote/shared
 transport anticipated in §11: an **extension endpoint** — the
 agent service, a home server, or any static host — prepares and
 maintains one **JSON-LD feed document**; the client (rustyfeed
@@ -1768,19 +1770,22 @@ Extending §21/§23.13:
   quarantine for remote elements, no auto-approved component
   definitions, privacy disclosure before first fetch,
   per-endpoint pause/unsubscribe/audit.
-- rustyfeed today implements none of §24 (design only); the
-  gate, quarantine, labels and renderer it specifies against
-  are the implemented 0.4.0 behaviour.
+- rustyfeed 0.5.0 implements the static-profile client
+  (subscribe + privacy disclosure, conditional GET, TTL/
+  stale/expired, bearer/Basic auth, gate + quarantine,
+  component proposals, pause/unsubscribe/audit); signing and
+  the action endpoint remain design-only.
 
 ### 24.13 Implemented vs design-only
 
 | Piece | State |
 | --- | --- |
-| Document shape, discovery, fetch/auth/signing rules (§24.1–§24.8) | design only |
+| Document shape, direct-URL subscription, fetch/auth rules (§24.1–§24.5, §24.7–§24.8) | implemented in rustyfeed 0.5.0 (static profile) |
+| Signing and origin trust (§24.6) | design only; documents labelled `unsigned` |
 | Action companion endpoint (§24.9) | design only |
-| Static hosting profile (§24.11) | design only — recommended first build |
-| Gate/quarantine/labels the endpoint feeds into (§9, §20, §23) | implemented in rustyfeed 0.4.0 for IPC/bundle input |
-| Examples `endpoint-document.jsonld`, `well-known-rustyfeed.json`, `action-request.json` | added with this section, JSON-validated |
+| Static hosting profile (§24.11) | client implemented in 0.5.0; producer is any static HTTPS host |
+| Gate/quarantine/labels the endpoint feeds into (§9, §20, §23) | implemented; endpoint input joins IPC/bundle in 0.5.0 |
+| Examples `endpoint-document.jsonld`, `well-known-rustyfeed.json`, `action-request.json` | endpoint example corrected 2026-12-22 to pass the item schema; envelope/tombstone schemas added and example validated against them |
 
 
 ## 25. Open decisions for Adam

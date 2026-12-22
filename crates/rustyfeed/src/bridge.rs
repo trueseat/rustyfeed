@@ -26,8 +26,7 @@ static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
 /// Raw global-ref jobject for FeedBridge class (leaked global
 /// ref, process lifetime), as usize for Sync.
-static BRIDGE_CLASS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+static BRIDGE_CLASS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// 0 = overlay panel, 1 = main activity, 2 = settings activity.
 static MODE: Mutex<i32> = Mutex::new(1);
 
@@ -186,28 +185,55 @@ impl HttpClient for JavaHttp {
             .map(|(k, v)| format!("{k}\t{v}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let body_text = body.map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+        let body_text = body
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default();
         let raw = call_static_string(
             jni::jni_str!("http"),
             jni::jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
             &[method, url, &header_text, &body_text],
         )?;
-        let mut lines = raw.splitn(4, '\n');
+        let mut lines = raw.splitn(8, '\n');
         let first = lines.next().unwrap_or("");
         if first == "ERR" {
-            return Err(lines.next().unwrap_or("network error").to_string());
+            let kind = lines.next().unwrap_or("network").to_string();
+            let message = lines.next().unwrap_or("network error").to_string();
+            return Err(if kind == "too-large" {
+                format!("too-large: {message}")
+            } else {
+                message
+            });
         }
-        let code: i32 = first.trim().parse().map_err(|_| "bad http bridge reply".to_string())?;
-        let etag = lines.next().unwrap_or("").to_string();
-        let last_modified = lines.next().unwrap_or("").to_string();
+        let code: i32 = first
+            .trim()
+            .parse()
+            .map_err(|_| "bad http bridge reply".to_string())?;
+        let opt = |v: Option<&str>| {
+            let v = v.unwrap_or("").to_string();
+            if v.is_empty() {
+                None
+            } else {
+                Some(v)
+            }
+        };
+        let etag = opt(lines.next());
+        let last_modified = opt(lines.next());
+        let content_type = opt(lines.next());
+        let cache_control = opt(lines.next());
+        let retry_after = opt(lines.next());
+        let final_url = lines.next().unwrap_or("").to_string();
         let body = b64_decode(lines.next().unwrap_or(""));
-        if body.len() > MAX_BODY_BYTES && (200..300).contains(&code) {
-            return Err("feed larger than 2 MB, refusing".into());
+        if body.len() > MAX_BODY_BYTES * 4 && (200..300).contains(&code) {
+            return Err("too-large: response larger than 8 MB, refusing".into());
         }
         Ok(HttpResponse {
             code,
-            etag: if etag.is_empty() { None } else { Some(etag) },
-            last_modified: if last_modified.is_empty() { None } else { Some(last_modified) },
+            etag,
+            last_modified,
+            content_type,
+            cache_control,
+            retry_after,
+            final_url,
             body,
         })
     }
@@ -281,6 +307,7 @@ pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeInit(
         tz_offset_minutes,
         settings.wykop_tags(),
     );
+    crate::endpoint::init(&PathBuf::from(&files_dir));
     let engine = Engine::new(
         PathBuf::from(files_dir),
         Arc::new(JavaHttp),

@@ -6,6 +6,7 @@
 
 use crate::engine::{now_millis, Engine};
 use rustyfeed_core::compose::{self, ResolvedNode};
+use rustyfeed_core::endpoint::{self, FeedDocument, ImportSummary};
 use rustyfeed_core::json::{self, Json};
 use rustyfeed_core::ontology::{AgentStore, Guideline};
 use rustyfeed_core::source::parse_list;
@@ -397,4 +398,43 @@ pub fn set_paused(paused: bool) {
         state.store.paused = paused;
         save(state);
     });
+}
+
+/// Import a fetched extension-endpoint document through the
+/// publish gate (§24.7). Caller is `endpoint:<host>#<id>`.
+pub fn import_endpoint_document(
+    engine: &Engine,
+    doc: &FeedDocument,
+    caller: &str,
+    host: &str,
+) -> ImportSummary {
+    let (mutes, urls, _existing) = gate_inputs(engine);
+    let summary = with_state(|state| {
+        let summary = endpoint::import_document(
+            &mut state.store,
+            doc,
+            caller,
+            host,
+            now_millis(),
+            state.tz_offset_minutes,
+            &mutes,
+            &urls,
+        );
+        save(state);
+        summary
+    });
+    summary.unwrap_or_default()
+}
+
+/// Retract everything an endpoint published (unsubscribe /
+/// expired document).
+pub fn retract_endpoint(caller: &str) -> i32 {
+    with_state(|state| {
+        let n = endpoint::retract_endpoint_items(&mut state.store, caller, now_millis());
+        if n > 0 {
+            save(state);
+        }
+        n
+    })
+    .unwrap_or(0)
 }

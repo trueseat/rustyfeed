@@ -70,6 +70,18 @@ from the Java 0.2.x builds, so it updates in place.
   labelled `component-fallback`, with provenance, labels
   and why-shown intact.
 
+- **Extension endpoint client (0.5.0, [FEED-SPEC §24](docs/FEED-SPEC.md))**:
+  subscribe by URL (with privacy disclosure + confirmation) to a
+  shared JSON-LD `rf:FeedDocument` maintained by an agent service
+  or static HTTPS host. Conditional GET (ETag/Last-Modified),
+  TTL/stale/expired labelling, bearer/Basic auth stored on-device,
+  size/redirect limits, every element through the publish gate
+  (auto+quarantine, `remote`/`unsigned`/host labels, foreign
+  guideline quarantines agent items), component definitions
+  proposed never auto-approved, skeleton rendered in order with
+  why-shown reasons, per-endpoint pause/unsubscribe/audit.
+  Signing and the action companion endpoint are design-only.
+
 Refresh happens only when the panel opens, the app resumes, or
 the user taps Refresh. Nothing polls in the background.
 
@@ -92,9 +104,9 @@ variables; see [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Status
 
-0.3.0: Rust+GPUI port (was plain Java through 0.2.1) +
-ontology feed spec v1 (agent publish gate, guideline,
-quarantine review, why-shown). Mikroblog needs the user's own
+0.5.0: extension endpoint client (static profile) on top of
+0.4.0 composite components and the 0.3.0 Rust+GPUI port +
+ontology feed spec v1. Mikroblog needs the user's own
 Wykop API credentials in Settings; news/Reddit/custom feeds
 work keyless. Host-tested; GPUI surface in the overlay window,
 settings IME and agent IPC still need a real-device check.
@@ -104,5 +116,5 @@ Known limits: [docs/FEED.md](docs/FEED.md).
 
 Ontology-based specification for an agent-built feed under a
 guideline: [docs/FEED-SPEC.md](docs/FEED-SPEC.md) (including
-§23, declarative composite components), with JSON Schema,
+§23 composite components and §24 extension endpoints), with JSON Schema,
 JSON-LD context and examples in [docs/spec/](docs/spec/).

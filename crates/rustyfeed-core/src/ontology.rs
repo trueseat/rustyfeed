@@ -178,6 +178,30 @@ impl Outcome {
     }
 }
 
+/// Extra gate policy for a transport (endpoint client, §24.7):
+/// client-added labels/reasons the producer cannot remove, and
+/// whether guideline publish quotas apply. Endpoint documents are
+/// maintained snapshots bounded by document/element caps, so the
+/// per-hour agent quota does not apply to them; every other gate
+/// rule (shape, citations, dedupe, expiry, mutes, approval mode,
+/// quarantine triggers) applies unchanged.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GatePolicy {
+    pub extra_labels: Vec<String>,
+    pub extra_reasons: Vec<String>,
+    pub enforce_quotas: bool,
+}
+
+impl GatePolicy {
+    pub fn standard() -> Self {
+        GatePolicy {
+            extra_labels: Vec::new(),
+            extra_reasons: Vec::new(),
+            enforce_quotas: true,
+        }
+    }
+}
+
 // ---------------------------------------------------------------- guideline
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1883,7 +1907,7 @@ impl AgentStore {
             get_num(v, "version").unwrap_or(0.0) as i32
         );
         if self.paused {
-            self.audit(now_ms, caller, "feed.propose_component", &label, "rejected");
+            self.audit_log(now_ms, caller, "feed.propose_component", &label, "rejected");
             return (
                 "rejected".to_string(),
                 vec![GateError::new(
@@ -1897,7 +1921,7 @@ impl AgentStore {
         let definition = match parse_definition(v) {
             Ok(definition) => definition,
             Err(errors) => {
-                self.audit(now_ms, caller, "feed.propose_component", &label, "rejected");
+                self.audit_log(now_ms, caller, "feed.propose_component", &label, "rejected");
                 return (
                     "rejected".to_string(),
                     errors
@@ -1913,7 +1937,7 @@ impl AgentStore {
                 && (c.status == "approved" || c.status == "proposed")
         });
         if duplicate {
-            self.audit(now_ms, caller, "feed.propose_component", &label, "rejected");
+            self.audit_log(now_ms, caller, "feed.propose_component", &label, "rejected");
             return (
                 "rejected".to_string(),
                 vec![GateError::new(
@@ -1939,7 +1963,7 @@ impl AgentStore {
             caller: caller.to_string(),
             received_ms: now_ms,
         });
-        self.audit(now_ms, caller, "feed.propose_component", &label, "proposed");
+        self.audit_log(now_ms, caller, "feed.propose_component", &label, "proposed");
         ("proposed".to_string(), Vec::new())
     }
 
@@ -1949,7 +1973,7 @@ impl AgentStore {
         }) {
             Some(component) => {
                 component.status = "approved".to_string();
-                self.audit(
+                self.audit_log(
                     now_ms,
                     "user",
                     "feed.approve_component",
@@ -1970,7 +1994,7 @@ impl AgentStore {
         }) {
             Some(component) => {
                 component.status = "rejected".to_string();
-                self.audit(
+                self.audit_log(
                     now_ms,
                     "user",
                     "feed.reject_component",
@@ -2001,7 +2025,7 @@ impl AgentStore {
             .collect()
     }
 
-    fn audit(&mut self, now_ms: i64, caller: &str, method: &str, id: &str, outcome: &str) {
+    pub fn audit_log(&mut self, now_ms: i64, caller: &str, method: &str, id: &str, outcome: &str) {
         self.audit.push(format!(
             "{} {} {} {} {}",
             iso_from_ms(now_ms),
@@ -2025,7 +2049,16 @@ impl AgentStore {
         mutes: &[String],
         existing_urls: &[String],
     ) -> Outcome {
-        self.gate(v, now_ms, tz, mutes, existing_urls, None).0
+        self.gate(
+            v,
+            now_ms,
+            tz,
+            mutes,
+            existing_urls,
+            None,
+            &GatePolicy::standard(),
+        )
+        .0
     }
 
     fn gate(
@@ -2036,6 +2069,7 @@ impl AgentStore {
         mutes: &[String],
         existing_urls: &[String],
         exclude_id: Option<&str>,
+        policy: &GatePolicy,
     ) -> (Outcome, Option<TypedItem>) {
         let item = match parse_item(v, tz) {
             Ok(item) => item,
@@ -2245,10 +2279,14 @@ impl AgentStore {
         let received_in = |window_ms: i64| {
             self.items
                 .iter()
-                .filter(|si| live(si) && si.received_ms > now_ms - window_ms)
+                .filter(|si| {
+                    live(si)
+                        && !si.caller.starts_with("endpoint:")
+                        && si.received_ms > now_ms - window_ms
+                })
                 .count() as i32
         };
-        if g.per_hour > 0 && received_in(HOUR_MS) >= g.per_hour {
+        if policy.enforce_quotas && g.per_hour > 0 && received_in(HOUR_MS) >= g.per_hour {
             reject(
                 &mut errors,
                 "quota",
@@ -2256,7 +2294,7 @@ impl AgentStore {
                 format!("hourly quota of {} items reached", g.per_hour),
                 true,
             );
-        } else if g.per_day > 0 && received_in(DAY_MS) >= g.per_day {
+        } else if policy.enforce_quotas && g.per_day > 0 && received_in(DAY_MS) >= g.per_day {
             reject(
                 &mut errors,
                 "quota",
@@ -2272,6 +2310,11 @@ impl AgentStore {
 
         // Labels (publish labelled/demoted).
         let mut labels: Vec<String> = Vec::new();
+        for label in &policy.extra_labels {
+            if !labels.contains(label) {
+                labels.push(label.clone());
+            }
+        }
         if component_fallback {
             labels.push("component-fallback".to_string());
         }
@@ -2313,6 +2356,11 @@ impl AgentStore {
 
         // Quarantine triggers.
         let mut reasons: Vec<String> = Vec::new();
+        for reason in &policy.extra_reasons {
+            if !reasons.contains(reason) {
+                reasons.push(reason.clone());
+            }
+        }
         if item.confidence == "low"
             && (item.item_type == "rf:Claim" || item.item_type == "rf:Digest")
         {
@@ -2343,11 +2391,15 @@ impl AgentStore {
             reasons.push("published in the future".to_string());
         }
         // Per-source diversity cap.
-        if g.max_share_per_source > 0.0 && g.max_share_per_source < 1.0 {
+        if policy.enforce_quotas && g.max_share_per_source > 0.0 && g.max_share_per_source < 1.0 {
             let day_items: Vec<&StoreItem> = self
                 .items
                 .iter()
-                .filter(|si| live(si) && si.received_ms > now_ms - DAY_MS)
+                .filter(|si| {
+                    live(si)
+                        && !si.caller.starts_with("endpoint:")
+                        && si.received_ms > now_ms - DAY_MS
+                })
                 .collect();
             if day_items.len() >= 10 {
                 let same_source = day_items
@@ -2389,7 +2441,28 @@ impl AgentStore {
         mutes: &[String],
         existing_urls: &[String],
     ) -> (Outcome, String) {
-        let (outcome, item) = self.gate(v, now_ms, tz, mutes, existing_urls, None);
+        self.publish_with_policy(
+            v,
+            now_ms,
+            tz,
+            caller,
+            mutes,
+            existing_urls,
+            &GatePolicy::standard(),
+        )
+    }
+
+    pub fn publish_with_policy(
+        &mut self,
+        v: &Json,
+        now_ms: i64,
+        tz: i32,
+        caller: &str,
+        mutes: &[String],
+        existing_urls: &[String],
+        policy: &GatePolicy,
+    ) -> (Outcome, String) {
+        let (outcome, item) = self.gate(v, now_ms, tz, mutes, existing_urls, None, policy);
         let status = outcome.status_str();
         match item {
             Some(item) if status != "rejected" => {
@@ -2402,12 +2475,12 @@ impl AgentStore {
                     received_ms: now_ms,
                     caller: caller.to_string(),
                 });
-                self.audit(now_ms, caller, "feed.publish_item", &id, status);
+                self.audit_log(now_ms, caller, "feed.publish_item", &id, status);
                 (outcome, id)
             }
             other => {
                 let id = other.map(|i| i.id).unwrap_or_default();
-                self.audit(now_ms, caller, "feed.publish_item", &id, status);
+                self.audit_log(now_ms, caller, "feed.publish_item", &id, status);
                 (outcome, String::new())
             }
         }
@@ -2425,6 +2498,29 @@ impl AgentStore {
         mutes: &[String],
         existing_urls: &[String],
     ) -> (Outcome, String) {
+        self.update_with_policy(
+            id,
+            v,
+            now_ms,
+            tz,
+            caller,
+            mutes,
+            existing_urls,
+            &GatePolicy::standard(),
+        )
+    }
+
+    pub fn update_with_policy(
+        &mut self,
+        id: &str,
+        v: &Json,
+        now_ms: i64,
+        tz: i32,
+        caller: &str,
+        mutes: &[String],
+        existing_urls: &[String],
+        policy: &GatePolicy,
+    ) -> (Outcome, String) {
         if !self.items.iter().any(|si| si.item.id == id) {
             let outcome = Outcome::Reject {
                 errors: vec![GateError::new(
@@ -2434,7 +2530,7 @@ impl AgentStore {
                     false,
                 )],
             };
-            self.audit(now_ms, caller, "feed.update_item", id, "rejected");
+            self.audit_log(now_ms, caller, "feed.update_item", id, "rejected");
             return (outcome, String::new());
         }
         if let Some(body_id) = get_str(v, "id") {
@@ -2447,11 +2543,11 @@ impl AgentStore {
                         false,
                     )],
                 };
-                self.audit(now_ms, caller, "feed.update_item", id, "rejected");
+                self.audit_log(now_ms, caller, "feed.update_item", id, "rejected");
                 return (outcome, String::new());
             }
         }
-        let (outcome, item) = self.gate(v, now_ms, tz, mutes, existing_urls, Some(id));
+        let (outcome, item) = self.gate(v, now_ms, tz, mutes, existing_urls, Some(id), policy);
         let status = outcome.status_str();
         match item {
             Some(item) if status != "rejected" => {
@@ -2465,11 +2561,11 @@ impl AgentStore {
                         caller: caller.to_string(),
                     };
                 }
-                self.audit(now_ms, caller, "feed.update_item", id, status);
+                self.audit_log(now_ms, caller, "feed.update_item", id, status);
                 (outcome, id.to_string())
             }
             _ => {
-                self.audit(now_ms, caller, "feed.update_item", id, status);
+                self.audit_log(now_ms, caller, "feed.update_item", id, status);
                 (outcome, String::new())
             }
         }
@@ -2479,7 +2575,7 @@ impl AgentStore {
         match self.items.iter_mut().find(|si| si.item.id == id) {
             Some(si) => {
                 si.status = "retracted".to_string();
-                self.audit(now_ms, caller, "feed.retract_item", id, "retracted");
+                self.audit_log(now_ms, caller, "feed.retract_item", id, "retracted");
                 true
             }
             None => false,
@@ -2494,7 +2590,7 @@ impl AgentStore {
         {
             Some(si) => {
                 si.status = "published".to_string();
-                self.audit(now_ms, "user", "feed.approve_item", id, "published");
+                self.audit_log(now_ms, "user", "feed.approve_item", id, "published");
                 true
             }
             None => false,
@@ -2506,7 +2602,7 @@ impl AgentStore {
         self.items
             .retain(|si| !(si.item.id == id && si.status == "quarantined"));
         if self.items.len() != before {
-            self.audit(now_ms, "user", "feed.reject_item", id, "rejected");
+            self.audit_log(now_ms, "user", "feed.reject_item", id, "rejected");
             true
         } else {
             false
@@ -2693,7 +2789,7 @@ impl AgentStore {
                     skeleton_entries += parsed.len() as i32;
                     let window_id = get_str(entry, "id").unwrap_or("").to_string();
                     self.skeleton = parsed;
-                    self.audit(
+                    self.audit_log(
                         now_ms,
                         caller,
                         "feed.publish_skeleton",
@@ -3220,7 +3316,7 @@ impl AgentStore {
                     let count = parsed.len();
                     self.skeleton = parsed;
                     let window_id = get_str(skeleton, "id").unwrap_or("");
-                    self.audit(
+                    self.audit_log(
                         now_ms,
                         caller,
                         "feed.publish_skeleton",

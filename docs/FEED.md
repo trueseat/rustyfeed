@@ -221,3 +221,44 @@ only, actions come from the closed action catalog.
   (primitives, limits, approved components).
 - Design-only for now: signing of definitions, a community
   registry, promotion to core (FEED-SPEC §23.14).
+
+## 0.5.0: extension endpoint client (static profile)
+
+Subscribe in Settings to a shared JSON-LD `rf:FeedDocument`
+(FEED-SPEC §24): review shows the privacy disclosure (host,
+auth, what fetching reveals) and requires explicit confirmation
+before first fetch. HTTPS only, except a loopback/LAN HTTP
+endpoint the user explicitly marks insecure-local. Bearer/Basic
+credentials are stored on-device in `filesDir/endpoints.json`
+(never in audit/UI; token-like URL query values are redacted
+and warned about). Fetch on panel open / manual refresh only,
+conditional GET with ETag/Last-Modified, TTL = min(Cache-Control,
+document ttl) with 5-minute rate floor and 24-hour ceiling,
+exponential backoff honouring Retry-After, manual redirect
+handling (max 5, no HTTPS downgrade, Authorization stripped on
+host change, host-change redirects surfaced not adopted),
+8 MiB decoded / 500-element limits, distinct labelled error
+states (unreachable, stale, expired, auth-needed,
+invalid-document, too-large, unsupported-version, rate-limited,
+origin-mismatch, redirect-host-change).
+
+Every element passes the same publish gate as IPC/bundle input
+(auto+quarantine) with client labels `remote`, `unsigned` and
+the endpoint host; a foreign guideline reference quarantines
+agent items; component definitions arrive as Review proposals,
+never auto-approved; tombstones only retract items the same
+endpoint published; items absent from a new document snapshot
+are retracted; expired documents withdraw their items. The
+skeleton for the selected timeline window renders first, in
+order, with why-shown reasons. Per-endpoint pause, refresh,
+unsubscribe (deletes cache + credentials, retracts its items)
+and audit log live in Settings. Document cache:
+`filesDir/endpoint-cache/`.
+
+Design-only still: DSSE signing/key pinning (§24.6, documents
+are labelled `unsigned`), the action companion endpoint
+(§24.9), well-known/deep-link discovery (direct URL only),
+scheduled fetch. The corrected `endpoint-document.jsonld`
+example passes `feed-item.schema.json`, and the new
+`feed-document.schema.json` / `tombstone.schema.json` validate
+the envelope and tombstones. Not device-verified yet.

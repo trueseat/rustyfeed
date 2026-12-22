@@ -1,0 +1,49 @@
+{
+  "$id": "https://trueseat.github.io/rustyfeed/spec/tombstone/v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Retraction/deletion marker for a feed element (FEED-SPEC §19, §24.1). The element leaves skeletons; the tombstone remains auditable. A client only honours a tombstone for an element the same producer published.",
+  "patternProperties": {
+    "^_": true
+  },
+  "properties": {
+    "$type": {
+      "const": "rf:Tombstone"
+    },
+    "catalogId": {
+      "const": "rustyfeed:catalog/v1"
+    },
+    "formerType": {
+      "maxLength": 128,
+      "pattern": "^(rf|x-[a-z0-9-]+):[A-Z][A-Za-z0-9]*$",
+      "type": "string"
+    },
+    "id": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "reason": {
+      "maxLength": 1000,
+      "type": "string"
+    },
+    "replacedBy": {
+      "maxLength": 512,
+      "type": "string"
+    },
+    "retractedAt": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "schemaVersion": {
+      "const": 1
+    }
+  },
+  "required": [
+    "$type",
+    "id",
+    "retractedAt"
+  ],
+  "title": "rf:Tombstone",
+  "type": "object"
+}

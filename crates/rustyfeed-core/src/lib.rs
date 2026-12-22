@@ -7,6 +7,7 @@
 
 pub mod compose;
 pub mod date;
+pub mod endpoint;
 pub mod json;
 pub mod model;
 pub mod ontology;
@@ -21,9 +22,11 @@ pub use compose::{
     builtin_definitions, node_count, parse_definition, resolve, resolve_fallback, validate_data,
     ComponentDefinition, ComposeError, ResolvedNode, SlotDef, PRIMITIVES,
 };
+pub use endpoint::{FeedDocument, Subscription};
 pub use model::{Category, FeedItem};
 pub use ontology::{
-    AgentStore, ComponentUse, GateError, Guideline, Outcome, StoreComponent, StoreItem, TypedItem,
+    AgentStore, ComponentUse, GateError, GatePolicy, Guideline, Outcome, StoreComponent, StoreItem,
+    TypedItem,
 };
 pub use ranker::{rank, Options as RankOptions, SourceFilter, DEFAULT_WINDOW_HOURS, WINDOW_HOURS};
 pub use settings::Settings;

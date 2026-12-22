@@ -1,0 +1,327 @@
+{
+  "$defs": {
+    "assertion": {
+      "description": "Label/assertion about an element (§20); clients may reject element types they do not implement without rejecting the document.",
+      "properties": {
+        "$type": {
+          "enum": [
+            "rf:Assertion",
+            "rf:Guideline"
+          ]
+        }
+      },
+      "required": [
+        "$type"
+      ],
+      "type": "object"
+    },
+    "capabilities": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^_": true
+      },
+      "properties": {
+        "actionEndpoint": {
+          "format": "uri",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "auth": {
+          "items": {
+            "enum": [
+              "none",
+              "bearer",
+              "basic"
+            ]
+          },
+          "maxItems": 4,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "schemaVersions": {
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "signing": {
+          "maxLength": 64,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "componentDefinition": {
+      "description": "Declarative composite definition (§23.3); full shape is validated by the gate. Proposal only: never auto-approved.",
+      "properties": {
+        "$type": {
+          "const": "rf:ComponentDefinition"
+        },
+        "name": {
+          "maxLength": 128,
+          "pattern": "^(rf|x-[a-z0-9-]+):[A-Z][A-Za-z0-9]*$",
+          "type": "string"
+        },
+        "version": {
+          "maximum": 999,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "$type",
+        "name",
+        "version",
+        "slots",
+        "template",
+        "fallback"
+      ],
+      "type": "object"
+    },
+    "graphElement": {
+      "anyOf": [
+        {
+          "$ref": "https://trueseat.github.io/rustyfeed/spec/feed-item/v1.schema.json"
+        },
+        {
+          "$ref": "https://trueseat.github.io/rustyfeed/spec/tombstone/v1.schema.json"
+        },
+        {
+          "$ref": "#/$defs/componentDefinition"
+        },
+        {
+          "$ref": "#/$defs/assertion"
+        }
+      ]
+    },
+    "guidelineRef": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^_": true
+      },
+      "properties": {
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "href": {
+          "format": "uri",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "hash"
+      ],
+      "type": "object"
+    },
+    "publisher": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^_": true
+      },
+      "properties": {
+        "$type": {
+          "const": "rf:Actor"
+        },
+        "id": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2048,
+          "type": "string"
+        }
+      },
+      "required": [
+        "$type",
+        "id"
+      ],
+      "type": "object"
+    },
+    "skeletonEntry": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^_": true
+      },
+      "properties": {
+        "item": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reasons": {
+          "items": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "score": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "type": "object"
+    },
+    "window": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^_": true
+      },
+      "properties": {
+        "$type": {
+          "const": "rf:FeedWindow"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/skeletonEntry"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "filter": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^_": true
+          },
+          "properties": {
+            "limit": {
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "since": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "until": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "$type",
+        "id",
+        "entries"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://trueseat.github.io/rustyfeed/spec/feed-document/v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Shared JSON-LD feed document maintained by an extension endpoint (FEED-SPEC §24.1). Envelope shape only: every @graph element additionally passes the client's two-stage publish gate; component definitions are proposed, never auto-approved; a guideline object in the graph is data to inspect, never configuration.",
+  "patternProperties": {
+    "^_": true
+  },
+  "properties": {
+    "$type": {
+      "const": "rf:FeedDocument"
+    },
+    "@context": {
+      "const": "https://trueseat.github.io/rustyfeed/ns/v1/context.jsonld"
+    },
+    "@graph": {
+      "items": {
+        "$ref": "#/$defs/graphElement"
+      },
+      "maxItems": 500,
+      "type": "array"
+    },
+    "capabilities": {
+      "$ref": "#/$defs/capabilities"
+    },
+    "catalogId": {
+      "const": "rustyfeed:catalog/v1"
+    },
+    "expiresAt": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "generatedAt": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "guideline": {
+      "$ref": "#/$defs/guidelineRef"
+    },
+    "id": {
+      "format": "uri",
+      "maxLength": 2048,
+      "type": "string"
+    },
+    "publisher": {
+      "$ref": "#/$defs/publisher"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "signature": {
+      "description": "Optional DSSE-style envelope (§24.6); design-only in the static profile.",
+      "type": "object"
+    },
+    "title": {
+      "maxLength": 300,
+      "type": "string"
+    },
+    "ttlSeconds": {
+      "maximum": 345600,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "windows": {
+      "items": {
+        "$ref": "#/$defs/window"
+      },
+      "maxItems": 16,
+      "type": "array"
+    }
+  },
+  "required": [
+    "@context",
+    "$type",
+    "id",
+    "schemaVersion",
+    "catalogId",
+    "generatedAt",
+    "expiresAt",
+    "@graph"
+  ],
+  "title": "rf:FeedDocument",
+  "type": "object"
+}
