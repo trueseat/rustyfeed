@@ -39,6 +39,13 @@ pub struct Settings {
     pub weight_reddit: i32,
     pub weight_custom: i32,
     pub onboarded: bool,
+    /// Last overlay bind outcome, written by the Java overlay
+    /// service into feed_state (logging-free diagnostic shown in
+    /// Settings; e.g. "ok: bound by dev.rustyhome"). Read from
+    /// the dump but deliberately not serialized back in to_dump:
+    /// Java owns this key, and a stale engine snapshot must not
+    /// overwrite a newer bind result.
+    pub overlay_bind_status: String,
     pub read_keys: HashSet<String>,
     pub saved_keys: HashSet<String>,
 }
@@ -63,6 +70,7 @@ impl Default for Settings {
             weight_reddit: 1,
             weight_custom: 1,
             onboarded: false,
+            overlay_bind_status: String::new(),
             read_keys: HashSet::new(),
             saved_keys: HashSet::new(),
         }
@@ -196,6 +204,9 @@ impl Settings {
                 ("feed_settings", "w_reddit") => s.weight_reddit = value.parse().unwrap_or(1),
                 ("feed_settings", "w_custom") => s.weight_custom = value.parse().unwrap_or(1),
                 ("feed_settings", "onboarded") => s.onboarded = value == "true",
+                ("feed_state", "overlay_bind_status") => {
+                    s.overlay_bind_status = value;
+                }
                 ("feed_state", "read") if ty == "set" => {
                     s.read_keys = split_set(&value);
                 }

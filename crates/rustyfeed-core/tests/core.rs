@@ -205,6 +205,17 @@ fn settings_dump_round_trip_preserves_java_keys() {
 }
 
 #[test]
+fn overlay_bind_status_is_read_from_dump_but_java_owned() {
+    // Written by FeedOverlayService (logging-free diagnostic).
+    let dump = "feed_state\toverlay_bind_status\ts\tok: bound by dev.rustyhome\n";
+    let loaded = Settings::from_dump(dump);
+    assert_eq!(loaded.overlay_bind_status, "ok: bound by dev.rustyhome");
+    // Not serialized back: a stale engine snapshot must not
+    // overwrite a newer bind result in prefs.
+    assert!(!loaded.to_dump().contains("overlay_bind_status"));
+}
+
+#[test]
 fn dates() {
     use rustyfeed_core::date::parse_date;
     // 2026-12-20T10:00:00Z

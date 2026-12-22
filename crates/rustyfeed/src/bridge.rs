@@ -9,7 +9,9 @@
 //!   or `ERR \n message`.
 //! - events Java -> Rust: one string per event, first line is the
 //!   kind (`panel_open`, `activity_resume`, `opml_import\n<text>`,
-//!   `opml_error\n<msg>`, `back`, `mode <n>`).
+//!   `opml_error\n<msg>`, `back`, `mode <n>`,
+//!   `overlay_bind\n<status>` — last overlay bind outcome, also
+//!   persisted by Java in feed_state for Settings).
 
 #![cfg(target_os = "android")]
 

@@ -14,8 +14,24 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Package visibility: only to find a browser for item taps. -->
+    <!--
+      Package visibility (Android 11+): narrow <queries> only, no
+      QUERY_ALL_PACKAGES. Three needs:
+      1. dev.rustyhome by name, and any MAIN/HOME launcher by
+         intent — FeedOverlayService.onBind verifies the binding
+         launcher's package/uid pair via PackageManager, which
+         returns NameNotFoundException for a package this app
+         cannot see, silently refusing the bind (the feed then
+         never appears in the launcher). The HOME intent query
+         covers other launchers using the same overlay protocol.
+      2. A browser for item taps.
+    -->
     <queries>
+        <package android:name="dev.rustyhome" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />

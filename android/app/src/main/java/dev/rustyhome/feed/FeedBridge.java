@@ -339,7 +339,7 @@ public final class FeedBridge {
             conn.setConnectTimeout(8_000);
             conn.setReadTimeout(10_000);
             conn.setRequestProperty("User-Agent",
-                    "rustyhome-feed/0.5.0 (Android companion; public RSS reader)");
+                    "rustyhome-feed/0.5.1 (Android companion; public RSS reader)");
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) return "";
             BitmapFactory.Options opts = new BitmapFactory.Options();

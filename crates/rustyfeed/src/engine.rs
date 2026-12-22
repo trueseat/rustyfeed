@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const USER_AGENT: &str = "rustyhome-feed/0.5.0 (Android companion; public RSS reader)";
+pub const USER_AGENT: &str = "rustyhome-feed/0.5.1 (Android companion; public RSS reader)";
 pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug)]

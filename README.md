@@ -104,8 +104,12 @@ variables; see [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Status
 
-0.5.0: extension endpoint client (static profile) on top of
-0.4.0 composite components and the 0.3.0 Rust+GPUI port +
+0.5.1: candidate fix for the feed not being accessible in
+rustyhome (package-visibility `<queries>` for the launcher,
+strict bind verification with on-device bind status in Settings,
+panel open-before-attach ordering, access instructions in app/
+Settings) on top of 0.5.0 extension endpoint client (static
+profile), 0.4.0 composite components and the 0.3.0 Rust+GPUI port +
 ontology feed spec v1. Mikroblog needs the user's own
 Wykop API credentials in Settings; news/Reddit/custom feeds
 work keyless. Host-tested; GPUI surface in the overlay window,

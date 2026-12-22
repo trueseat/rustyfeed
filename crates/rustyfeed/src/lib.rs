@@ -39,6 +39,11 @@ const COLOR_MUTED: u32 = 0xa8a8a8;
 const COLOR_ACCENT: u32 = 0x4fc3d9;
 const COLOR_ERROR: u32 = 0xffb38a;
 
+/// How to reach this feed from the launcher (shown in the
+/// standalone app and in Settings; the panel itself needs no
+/// instructions). Wording matches rustyhome Settings -> Feed.
+const ACCESS_NOTE: &str = "In rustyhome, this feed is the -1 panel: swipe right on the first home screen. If it does not appear, check rustyhome Settings \u{2192} Feed (provider: rustyfeed), then the overlay bind status in Settings here.";
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Panel,
@@ -107,6 +112,8 @@ pub struct FeedApp {
     endpoint_disclosure: Option<String>,
     endpoint_message: String,
     unsubscribe_confirm: Option<String>,
+    /// Last overlay bind outcome (Java diagnostic, Settings).
+    overlay_bind_status: String,
 }
 
 #[cfg(target_os = "android")]
@@ -241,6 +248,7 @@ impl FeedApp {
     fn new() -> Self {
         let engine = platform_engine();
         let draft = engine.settings();
+        let overlay_bind_status = draft.overlay_bind_status.clone();
         FeedApp {
             engine,
             mode: platform_mode(),
@@ -272,6 +280,7 @@ impl FeedApp {
             endpoint_disclosure: None,
             endpoint_message: String::new(),
             unsubscribe_confirm: None,
+            overlay_bind_status,
         }
     }
 
@@ -527,6 +536,9 @@ impl FeedApp {
                         self.engine.refresh(false);
                         self.refresh_agent();
                         self.apply_ranking();
+                    }
+                    "overlay_bind" => {
+                        self.overlay_bind_status = body.to_string();
                     }
                     "back" => {
                         if self.why.is_some() {
@@ -1092,6 +1104,18 @@ impl FeedApp {
                     }))
                     .child(status),
             )
+            .children(if self.mode == Mode::Main {
+                // Standalone app entry: say how the panel is
+                // reached in rustyhome (the panel itself does not
+                // need this note).
+                vec![div()
+                    .pb_2()
+                    .text_sm()
+                    .text_color(rgb(COLOR_MUTED))
+                    .child(ACCESS_NOTE)]
+            } else {
+                Vec::new()
+            })
             .children(self.why.clone().map(|(title, lines)| {
                 let mut panel = div()
                     .flex()
@@ -2113,6 +2137,15 @@ impl FeedApp {
                         |_this| platform_close(),
                     )),
             )
+            .child(self.note(ACCESS_NOTE))
+            .child(self.note(&format!(
+                "Overlay bind status: {}",
+                if self.overlay_bind_status.is_empty() {
+                    "no launcher bind attempt recorded yet — open rustyhome and swipe right on the first home screen"
+                } else {
+                    &self.overlay_bind_status
+                }
+            )))
             .child(self.toggle_row("set-reddit", "Reddit", draft.reddit_enabled, cx, |this| {
                 this.draft.reddit_enabled = !this.draft.reddit_enabled;
             }))

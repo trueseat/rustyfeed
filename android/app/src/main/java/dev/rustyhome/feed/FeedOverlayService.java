@@ -4,6 +4,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.PixelFormat;
@@ -33,7 +34,12 @@ import com.google.android.libraries.launcherclient.ILauncherOverlayCallback;
  * and data app://&lt;launcher-package&gt;:&lt;launcher-uid&gt;. The pair is
  * verified in onBind (the named package must exist and actually own
  * the named uid), and every binder call afterwards must come from
- * that uid. The launcher then hands over its window LayoutParams
+ * that uid. That PackageManager check needs the launcher to be
+ * visible to this app under Android 11+ package visibility, so the
+ * manifest declares {@code <queries>} for dev.rustyhome by name and
+ * for any MAIN/HOME launcher by intent (0.5.1: without it onBind
+ * could return null and the feed silently never appeared). The
+ * launcher then hands over its window LayoutParams
  * (windowAttached, or windowAttached2 with the params in the bundle
  * under "layout_params"); the panel is added as our own
  * TYPE_APPLICATION window using that token (the token is the
@@ -64,7 +70,8 @@ public final class FeedOverlayService extends Service {
     /** Rust (swipe-left close) asks the panel to snap closed. */
     static boolean requestClose() {
         FeedOverlayService service = instance;
-        if (service == null || !service.attached || service.progress <= 0f) {
+        if (service == null
+                || (service.progress <= 0f && !service.pendingOpen)) {
             return false;
         }
         service.mainHandler.post(() -> {
@@ -89,6 +96,13 @@ public final class FeedOverlayService extends Service {
     private float progress;
     private boolean scrolling;
     private boolean attached;
+    // openOverlay/endScroll-to-open arrived before windowAttached
+    // (or attach failed on a dead token): the open is owed, not
+    // done. Consumed by the next successful attachPanel, cleared
+    // by close/detach/unbind. Without this the open snapped
+    // progress with no view and attach then reset it to closed —
+    // an invisible, stranded "open" (0.5.1).
+    private volatile boolean pendingOpen;
     private int lastStatusSent = -1;
     private ValueAnimator snapAnimator;
 
@@ -105,24 +119,86 @@ public final class FeedOverlayService extends Service {
     public IBinder onBind(Intent intent) {
         if (intent == null
                 || !"com.android.launcher3.WINDOW_OVERLAY".equals(intent.getAction())) {
+            recordBindDiagnostic("rejected: not a WINDOW_OVERLAY bind");
             return null;
         }
         Uri data = intent.getData();
-        if (data == null || !"app".equals(data.getScheme())) return null;
+        if (data == null || !"app".equals(data.getScheme())) {
+            recordBindDiagnostic("rejected: missing app:// caller data");
+            return null;
+        }
         String callerPackage = data.getHost();
         int callerUid = data.getPort();
         if (callerPackage == null || callerPackage.isEmpty() || callerUid <= 0) {
+            recordBindDiagnostic("rejected: malformed caller package/uid");
             return null;
         }
-        try {
-            int actualUid = getPackageManager()
-                    .getApplicationInfo(callerPackage, 0).uid;
-            if (actualUid != callerUid) return null;
-        } catch (PackageManager.NameNotFoundException e) {
+        String rejection = verifyCaller(callerPackage, callerUid);
+        if (rejection != null) {
+            recordBindDiagnostic("rejected: " + rejection);
             return null;
         }
         verifiedCallerUid = callerUid;
+        recordBindDiagnostic("ok: bound by " + callerPackage);
         return binder;
+    }
+
+    /**
+     * Strict caller verification: the named package must actually
+     * own the named uid. Returns null when verified, else the
+     * rejection reason (for the on-device diagnostic, never logged).
+     *
+     * Binder.getCallingUid() cannot be used here: onBind is
+     * dispatched by the system, so the calling uid is the system's,
+     * not the launcher's. The app:// package/uid pair plus
+     * PackageManager is the reliable check — but getApplicationInfo
+     * throws NameNotFoundException both for a package that does not
+     * exist and for one hidden by Android 11+ package visibility.
+     * The manifest therefore declares {@code <queries>} for
+     * dev.rustyhome and for MAIN/HOME launchers. As a second strict
+     * check (in case visibility filtering still hides the package
+     * from getApplicationInfo on some build), fall back to the
+     * uid -> packages mapping: the named package must be listed as
+     * owning the named uid. If neither check can confirm ownership
+     * the bind fails closed; visibility alone never grants it.
+     */
+    private String verifyCaller(String callerPackage, int callerUid) {
+        PackageManager pm = getPackageManager();
+        try {
+            int actualUid = pm.getApplicationInfo(callerPackage, 0).uid;
+            return actualUid == callerUid
+                    ? null
+                    : "caller package does not own the claimed uid";
+        } catch (PackageManager.NameNotFoundException e) {
+            String[] packages = pm.getPackagesForUid(callerUid);
+            if (packages != null) {
+                for (String pkg : packages) {
+                    if (callerPackage.equals(pkg)) return null;
+                }
+            }
+            return "caller package not visible to rustyfeed"
+                    + " (package visibility?) or does not exist";
+        }
+    }
+
+    /**
+     * Logging-free diagnostic: the last bind outcome, kept
+     * on-device in feed_state (shown in Settings) and pushed to
+     * Rust as an event for the live UI. No Log.* call, nothing
+     * leaves the device; the only identifier recorded is the
+     * launcher package name the caller itself claimed.
+     */
+    private void recordBindDiagnostic(String status) {
+        try {
+            getSharedPreferences("feed_state", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("overlay_bind_status", status)
+                    .apply();
+        } catch (RuntimeException ignored) {
+            // Diagnostics must never break the bind path.
+        }
+        // onCreate already initialised the bridge before onBind.
+        FeedBridge.nativeEvent("overlay_bind\n" + status);
     }
 
     @Override
@@ -153,11 +229,18 @@ public final class FeedOverlayService extends Service {
         IBinder token = launcherParams == null ? null : launcherParams.token;
         if (token == null) return;
         if (attached && token.equals(windowToken)) {
-            applyProgress(progress);
+            if (!consumePendingOpen()) {
+                applyProgress(progress);
+            }
             return;
         }
-        detachPanel();
+        // Re-attach on a fresh token: remove the old window but
+        // preserve progress/pendingOpen — an open or scroll that
+        // arrived before windowAttached must survive the attach,
+        // not be reset to closed by it (0.5.1).
+        removePanelWindow();
         windowToken = token;
+        lastStatusSent = -1;
 
         if (panelView == null) panelView = createPanelView();
         int width = displayWidthPx();
@@ -172,16 +255,45 @@ public final class FeedOverlayService extends Service {
         panelParams.gravity = Gravity.TOP | Gravity.LEFT;
         panelParams.x = offsetFor(progress, width);
         panelParams.y = 0;
-        panelView.setVisibility(progress > 0 ? View.VISIBLE : View.GONE);
+        // VISIBLE whenever open/opening/owed-open so the
+        // SurfaceView gets its surfaceCreated (GPUI panel mode)
+        // as the window is added; GONE only at rest closed.
+        panelView.setVisibility(progress > 0 || pendingOpen || scrolling
+                ? View.VISIBLE : View.GONE);
         try {
             windowManager.addView(panelView, panelParams);
             attached = true;
         } catch (WindowManager.BadTokenException e) {
             // Launcher window already gone; a later windowAttached
-            // with a fresh token will retry.
+            // with a fresh token will retry. pendingOpen/progress
+            // are kept, so an owed open is not lost.
             attached = false;
             windowToken = null;
+            return;
         }
+        if (!consumePendingOpen()) {
+            // Sync position/flags/visibility with the (possibly
+            // pre-attach) progress and report it to the new
+            // callback; a panel already fully open refreshes.
+            applyProgress(progress);
+            if (progress >= 1f) {
+                FeedBridge.nativeEvent("panel_open");
+            }
+        }
+    }
+
+    /**
+     * If an open was requested before attach, perform it now that
+     * a window exists. Returns true when a pending open was
+     * consumed (snapTo drives progress/reporting from there).
+     */
+    private boolean consumePendingOpen() {
+        if (!pendingOpen || !attached || panelView == null) return false;
+        pendingOpen = false;
+        scrolling = false;
+        panelView.setVisibility(View.VISIBLE);
+        snapTo(1f);
+        return true;
     }
 
     private SurfaceView createPanelView() {
@@ -209,7 +321,8 @@ public final class FeedOverlayService extends Service {
         return view;
     }
 
-    private void detachPanel() {
+    /** Remove the panel window only; open state is preserved. */
+    private void removePanelWindow() {
         cancelSnap();
         if (attached && panelView != null) {
             try {
@@ -220,8 +333,14 @@ public final class FeedOverlayService extends Service {
         }
         attached = false;
         windowToken = null;
+    }
+
+    /** Full detach (windowDetached/unbind/destroy): reset open state. */
+    private void detachPanel() {
+        removePanelWindow();
         progress = 0;
         scrolling = false;
+        pendingOpen = false;
         lastStatusSent = -1;
     }
 
@@ -302,8 +421,27 @@ public final class FeedOverlayService extends Service {
 
     private void snapTo(final float target) {
         cancelSnap();
+        if (!attached || panelView == null) {
+            // No window yet (open/close before windowAttached, or
+            // attach failed): never animate progress with no view
+            // and report an invisible "open" to the launcher.
+            // Remember an owed open for the next attach; a close
+            // cancels it and settles closed.
+            if (target >= 1f) {
+                pendingOpen = true;
+            } else {
+                pendingOpen = false;
+                progress = 0f;
+                reportProgress();
+            }
+            return;
+        }
+        pendingOpen = false;
         if (progress == target) {
             applyProgress(target);
+            if (target >= 1f) {
+                FeedBridge.nativeEvent("panel_open");
+            }
             return;
         }
         snapAnimator = ValueAnimator.ofFloat(progress, target);
@@ -552,7 +690,9 @@ public final class FeedOverlayService extends Service {
             // Half-open panel while the launcher pauses: settle
             // closed so it cannot strand over another app. A fully
             // open panel stays open; the system hides the sub-window
-            // with its parent.
+            // with its parent. An owed (pre-attach) open is likewise
+            // dropped rather than firing on the next attach.
+            pendingOpen = false;
             applyProgress(0f);
         }
     }

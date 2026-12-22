@@ -15,7 +15,19 @@ gating on 3 (`windowAttached2`), 4 (`setActivityState`) or 7
 Verification: `onBind` requires the `app://` scheme, a package
 that exists, and a uid that package actually owns; every binder
 call afterwards must come from that uid (or our own process).
-Anything else gets no binder / ignored calls.
+Anything else gets no binder / ignored calls. The PackageManager
+check needs the launcher visible under Android 11+ package
+visibility: the manifest declares `<queries>` for `dev.rustyhome`
+and for MAIN/HOME launchers (0.5.1 — before that only a browser
+query was declared, so the check could throw
+`NameNotFoundException` for an installed launcher and `onBind`
+returned null, leaving rustyhome with no feed). A strict fallback
+via `getPackagesForUid` covers builds where `getApplicationInfo`
+still cannot see the package; ownership must be confirmed either
+way, and the last bind outcome is kept on-device (no logging) and
+shown in Settings as "Overlay bind status".
+`Binder.getCallingUid()` is not usable in `onBind` (dispatched by
+the system, so it reports the system uid, not the launcher's).
 
 Window: `windowAttached(LayoutParams, callback, flags)` or
 `windowAttached2(Bundle, callback)` (params under the
@@ -262,3 +274,27 @@ scheduled fetch. The corrected `endpoint-document.jsonld`
 example passes `feed-item.schema.json`, and the new
 `feed-document.schema.json` / `tombstone.schema.json` validate
 the envelope and tombstones. Not device-verified yet.
+
+## 0.5.1: feed not accessible in rustyhome (candidate fix)
+
+Adam reported the feed not accessible in rustyhome. Candidate
+root cause: package visibility. The manifest `<queries>` declared
+only a browser VIEW intent, so `dev.rustyhome` could be invisible
+to rustyfeed under Android 11+ rules and `onBind`'s
+`getApplicationInfo(callerPackage)` verification threw
+`NameNotFoundException`, returning a null binder — no panel,
+silently. Fixes: `<queries>` now declares `dev.rustyhome` and
+MAIN/HOME launchers; verification stays strict with a
+`getPackagesForUid` fallback and fails closed; the last bind
+outcome is recorded on-device (no logging) and shown in Settings
+("Overlay bind status"). Also fixed panel open ordering:
+`openOverlay` before `windowAttached` snapped progress with no
+view and the later attach reset it closed — an owed open is now
+performed on the next successful attach, re-attach preserves
+progress, and the panel is VISIBLE whenever open/opening so the
+GPUI surface is created in panel mode. The standalone app and
+Settings now state the access path (swipe right on the first
+rustyhome home screen; rustyhome Settings → Feed). Candidate
+only until device-verified: swipe right on the first screen
+should open the panel, and Settings should show
+"Overlay bind status: ok: bound by dev.rustyhome".
