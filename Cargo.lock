@@ -3369,8 +3369,9 @@ dependencies = [
 
 [[package]]
 name = "rustyfeed"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
+ "android-activity",
  "android_logger",
  "gpui",
  "gpui-mobile",
@@ -3385,7 +3386,7 @@ dependencies = [
 
 [[package]]
 name = "rustyfeed-core"
-version = "0.5.1"
+version = "0.5.2"
 
 [[package]]
 name = "ryu"

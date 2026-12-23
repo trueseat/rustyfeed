@@ -111,6 +111,13 @@ jobs:
             build --release --locked -p rustyfeed
           ls -lh android/app/src/main/jniLibs/arm64-v8a/
 
+      # 0.3.0-0.5.1 shipped U android_main + BIND_NOW, so
+      # System.loadLibrary crashed before onBind. Gate the built
+      # .so (and below, the packaged APK) on android_main being
+      # defined, never undefined. See scripts/check-native-symbols.sh.
+      - name: Native-symbol gate (android_main must be defined)
+        run: scripts/check-native-symbols.sh android/app/src/main/jniLibs/arm64-v8a/librustyfeed.so
+
       - name: Decode signing keystore from secrets
         env:
           FEED_KEYSTORE_BASE64: ${{ secrets.FEED_KEYSTORE_BASE64 }}
@@ -136,6 +143,7 @@ jobs:
           set -e
           APK=android/app/build/outputs/apk/release/app-release.apk
           ls -lh "$APK"
+          scripts/check-native-symbols.sh "$APK"
           PERMS=$("$ANDROID_HOME/build-tools/35.0.0/aapt2" dump permissions "$APK" || true)
           echo "permissions: ${PERMS:-<none>}"
           DECLARED=$(echo "$PERMS" | sed -n "s/.*uses-permission: name='\([^']*\)'.*/\1/p" | sort)

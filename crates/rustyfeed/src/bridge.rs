@@ -365,9 +365,17 @@ pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeSurfaceCreated(
 pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeSurfaceDestroyed(
     _env: Env,
     _class: JClass,
-    _mode_arg: jint,
+    mode_arg: jint,
 ) {
-    gpui_mobile::android::host::surface_destroyed();
+    // Respect the mode: panel/main/settings share one GPUI host,
+    // so a stale destroy from a surface that is no longer current
+    // must not tear down the live surface (0.5.2).
+    let current = mode();
+    if crate::surface_destroy_applies(current, mode_arg) {
+        gpui_mobile::android::host::surface_destroyed();
+    } else {
+        log::info!("ignoring surfaceDestroyed for stale mode {mode_arg} (current mode {current})");
+    }
 }
 
 #[no_mangle]

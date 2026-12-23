@@ -298,3 +298,50 @@ rustyhome home screen; rustyhome Settings → Feed). Candidate
 only until device-verified: swipe right on the first screen
 should open the panel, and Settings should show
 "Overlay bind status: ok: bound by dev.rustyhome".
+
+## 0.5.2: native library failed to load (root cause)
+
+Verified root cause of "feed not accessible in rustyhome",
+present since the 0.3.0 Rust+GPUI port: the shipped
+`librustyfeed.so` had `U android_main` (undefined) in its
+dynamic symbols. Vendored gpui-mobile depends on
+`android-activity` with the `native-activity` feature, so the
+glue's `ANativeActivity_onCreate` (defined, `T`) references
+`android_main`; rustyfeed is host-driven — Java loads the
+library, calls `nativeInit`, hands in SurfaceViews — declares
+no `NativeActivity`, and defined no `android_main`. The `.so`
+is linked `BIND_NOW` (`FLAGS BIND_NOW`, `FLAGS_1 NOW`), so the
+dynamic linker resolves `android_main` eagerly at load:
+`System.loadLibrary("rustyfeed")` in `FeedBridge`'s static
+initializer threw `UnsatisfiedLinkError`, crashing
+`FeedOverlayService`/`MainActivity` before `onBind` could run.
+No bind, no panel, and (until 0.5.1) no diagnostic; the 0.5.1
+package-visibility fix was real but could not help while the
+library itself would not load.
+
+Fix: define `android_main` in `crates/rustyfeed/src/lib.rs`
+with rustyhome's signature
+(`#[no_mangle] fn android_main(app: android_activity::AndroidApp)`)
+as a no-op stub — the host-driven path never calls it, and it
+must not break if a future manifest change ever routes a
+NativeActivity at it. The alternative, stripping the
+native-activity glue from vendored gpui-mobile, touches its
+whole `jni.rs` event loop for no runtime benefit. CI now gates
+both workflows (`scripts/check-native-symbols.sh`, run on the
+built `.so` and the packaged APK): `android_main` undefined or
+missing fails the build. The gate fails on the 0.5.1 `.so` and
+passes on 0.5.2 (`T android_main`).
+
+Secondary audit fixes in the same release: `attachPanel`
+records the Settings bind/attach diagnostic on a null window
+token and on `BadTokenException` (previously silent), and on
+successful attach ("ok: bound, panel attached"); `onUnbind`
+captures a bind generation counter incremented per successful
+bind, so a stale unbind teardown cannot detach or de-verify a
+fresher binding; `nativeSurfaceDestroyed(mode)` only destroys
+the shared GPUI host surface when `mode` matches the current
+surface mode, so a stale panel/main/settings destroy cannot
+tear down the live surface. Candidate until device-verified:
+swipe right on the first rustyhome screen should open the
+panel, and Settings should show "Overlay bind status: ok:
+bound, panel attached".

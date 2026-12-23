@@ -85,6 +85,15 @@ public final class FeedOverlayService extends Service {
 
     // Written in onBind, read on binder threads.
     private volatile int verifiedCallerUid = -1;
+    // Incremented on every successful bind. onUnbind captures the
+    // generation it belongs to; its posted teardown runs only if
+    // no fresher bind has superseded it, so a stale unbind cannot
+    // detach the panel / clear the verified uid of a new binding
+    // (0.5.2).
+    private volatile int bindGeneration;
+    // Last diagnostic written, for de-duplication (main thread
+    // for attach, binder/system thread for bind; volatile).
+    private volatile String lastDiagnostic;
     private volatile boolean hasContent = true;
 
     // Main-thread state.
@@ -139,6 +148,7 @@ public final class FeedOverlayService extends Service {
             return null;
         }
         verifiedCallerUid = callerUid;
+        bindGeneration++;
         recordBindDiagnostic("ok: bound by " + callerPackage);
         return binder;
     }
@@ -182,13 +192,21 @@ public final class FeedOverlayService extends Service {
     }
 
     /**
-     * Logging-free diagnostic: the last bind outcome, kept
-     * on-device in feed_state (shown in Settings) and pushed to
-     * Rust as an event for the live UI. No Log.* call, nothing
-     * leaves the device; the only identifier recorded is the
-     * launcher package name the caller itself claimed.
+     * Logging-free diagnostic: the last bind/attach outcome, kept
+     * on-device in feed_state (shown in Settings as "Overlay bind
+     * status") and pushed to Rust as an event for the live UI.
+     * Covers bind rejections (0.5.1) and attach failures that used
+     * to be silent — windowAttached with a null token and
+     * BadTokenException from addView (0.5.2) — so a panel that
+     * never appears leaves a visible reason instead of nothing.
+     * No Log.* call, nothing leaves the device; the only
+     * identifier recorded is the launcher package name the caller
+     * itself claimed. Consecutive duplicates are dropped so
+     * repeated windowAttached calls do not churn prefs/events.
      */
     private void recordBindDiagnostic(String status) {
+        if (status.equals(lastDiagnostic)) return;
+        lastDiagnostic = status;
         try {
             getSharedPreferences("feed_state", Context.MODE_PRIVATE)
                     .edit()
@@ -203,9 +221,15 @@ public final class FeedOverlayService extends Service {
 
     @Override
     public boolean onUnbind(Intent intent) {
+        // Capture the binding this unbind belongs to. If a fresh
+        // bind lands before the posted teardown runs (launcher
+        // restart / rebind race), the generation has moved on and
+        // this stale unbind must not mute the new binding.
+        final int generation = bindGeneration;
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
+                if (generation != bindGeneration) return;
                 detachPanel();
                 callback = null;
                 verifiedCallerUid = -1;
@@ -227,7 +251,14 @@ public final class FeedOverlayService extends Service {
                              ILauncherOverlayCallback cb) {
         if (cb != null) callback = cb;
         IBinder token = launcherParams == null ? null : launcherParams.token;
-        if (token == null) return;
+        if (token == null) {
+            // Was silent before 0.5.2: bound, but no panel and no
+            // trace of why. Record it; a later windowAttached
+            // with a real token still attaches (pendingOpen kept).
+            recordBindDiagnostic(
+                    "attach failed: windowAttached with no window token");
+            return;
+        }
         if (attached && token.equals(windowToken)) {
             if (!consumePendingOpen()) {
                 applyProgress(progress);
@@ -266,11 +297,16 @@ public final class FeedOverlayService extends Service {
         } catch (WindowManager.BadTokenException e) {
             // Launcher window already gone; a later windowAttached
             // with a fresh token will retry. pendingOpen/progress
-            // are kept, so an owed open is not lost.
+            // are kept, so an owed open is not lost. Recorded
+            // (0.5.2) instead of failing silently.
             attached = false;
             windowToken = null;
+            recordBindDiagnostic("attach failed: BadTokenException"
+                    + " (launcher window gone); retrying on next"
+                    + " windowAttached");
             return;
         }
+        recordBindDiagnostic("ok: bound, panel attached");
         if (!consumePendingOpen()) {
             // Sync position/flags/visibility with the (possibly
             // pre-attach) progress and report it to the new

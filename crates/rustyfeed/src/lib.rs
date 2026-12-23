@@ -2497,3 +2497,60 @@ fn open_feed(cx: &mut App) {
 pub fn start_gpui() {
     gpui_mobile::android::host::start(open_feed);
 }
+
+/// Whether a `nativeSurfaceDestroyed(mode)` callback applies to
+/// the surface currently hosted. The panel (mode 0), main (1) and
+/// settings (2) surfaces share one GPUI host; a stale destroy from
+/// a surface that is no longer current (e.g. the panel window
+/// being torn down after the main activity took over) must not
+/// destroy the live surface. Only a destroy whose mode matches
+/// the current mode applies.
+pub(crate) fn surface_destroy_applies(current_mode: i32, destroyed_mode: i32) -> bool {
+    current_mode == destroyed_mode
+}
+
+/// `android-activity` native-activity glue entry point.
+///
+/// This app is host-driven: Java (`FeedBridge`) loads the library
+/// with `System.loadLibrary`, calls `nativeInit`, and hands
+/// SurfaceViews in via `nativeSurfaceCreated` (see bridge.rs and
+/// `start_gpui` above). No `NativeActivity` is declared in the
+/// manifest, so the glue's `ANativeActivity_onCreate` — and
+/// therefore this function — is never invoked at runtime.
+///
+/// The definition must exist anyway: vendored gpui-mobile links
+/// the `android-activity` native-activity glue, whose
+/// `ANativeActivity_onCreate` references `android_main`. Without
+/// a definition the cdylib shipped (0.3.0–0.5.1) with
+/// `U android_main`; with `BIND_NOW`/`FLAGS_1 NOW` the dynamic
+/// linker resolves it eagerly, so `System.loadLibrary("rustyfeed")`
+/// threw `UnsatisfiedLinkError` and the service/activity crashed
+/// before `onBind` ever ran — the feed could not appear at all.
+/// rustyhome defines the same symbol for real (it runs
+/// `platform::run(app, open_home)`); here the host-driven path
+/// needs only a stub that cannot break anything if some future
+/// manifest change ever routes a NativeActivity at it: it drops
+/// the handle and returns, leaving the Java-hosted surfaces as
+/// the sole drivers. CI gates on this symbol never being
+/// undefined again (scripts/check-native-symbols.sh).
+#[cfg(target_os = "android")]
+#[no_mangle]
+fn android_main(_app: android_activity::AndroidApp) {}
+
+#[cfg(test)]
+mod tests {
+    use super::surface_destroy_applies;
+
+    #[test]
+    fn surface_destroy_only_applies_to_current_mode() {
+        // Panel 0, main 1, settings 2 (FeedBridge MODE_*).
+        assert!(surface_destroy_applies(0, 0));
+        assert!(surface_destroy_applies(1, 1));
+        assert!(surface_destroy_applies(2, 2));
+        // Stale destroys from a non-current surface are ignored.
+        assert!(!surface_destroy_applies(1, 0));
+        assert!(!surface_destroy_applies(0, 1));
+        assert!(!surface_destroy_applies(0, 2));
+        assert!(!surface_destroy_applies(2, 0));
+    }
+}

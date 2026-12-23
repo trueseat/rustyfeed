@@ -104,11 +104,19 @@ variables; see [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Status
 
-0.5.1: candidate fix for the feed not being accessible in
-rustyhome (package-visibility `<queries>` for the launcher,
-strict bind verification with on-device bind status in Settings,
-panel open-before-attach ordering, access instructions in app/
-Settings) on top of 0.5.0 extension endpoint client (static
+0.5.2: root-cause fix for the feed not being accessible in
+rustyhome — the shipped native library had an undefined
+`android_main` (android-activity glue linked by vendored
+gpui-mobile, never defined by this host-driven app), so with
+`BIND_NOW` `System.loadLibrary` crashed the service before
+`onBind` since 0.3.0. Now defined as a no-op stub (same
+signature as rustyhome) and gated in CI on the built `.so`/APK
+(`scripts/check-native-symbols.sh`); plus attach-failure
+diagnostics in Settings, a bind-generation guard against stale
+`onUnbind`, and mode-checked `nativeSurfaceDestroyed`. On top
+of 0.5.1 (package-visibility `<queries>`, strict bind
+verification, panel open-before-attach ordering), 0.5.0
+extension endpoint client (static
 profile), 0.4.0 composite components and the 0.3.0 Rust+GPUI port +
 ontology feed spec v1. Mikroblog needs the user's own
 Wykop API credentials in Settings; news/Reddit/custom feeds

@@ -3,6 +3,52 @@
 Release history before 0.5.1 is documented per version in
 [docs/FEED.md](docs/FEED.md).
 
+## 0.5.2 — native library failed to load (root-cause fix)
+
+- **Root cause (verified in the shipped `.so`):** since the
+  0.3.0 Rust+GPUI port, `librustyfeed.so` contained an
+  *undefined* `android_main` (`U android_main` in `nm -D`).
+  Vendored gpui-mobile links the `android-activity`
+  native-activity glue, whose `ANativeActivity_onCreate`
+  references `android_main`, but rustyfeed is host-driven
+  (`System.loadLibrary` + JNI surface handoff, no
+  `NativeActivity` in the manifest) and defined none. With
+  `BIND_NOW`/`FLAGS_1 NOW` the linker resolves eagerly, so
+  `System.loadLibrary("rustyfeed")` threw
+  `UnsatisfiedLinkError` and the overlay service/activities
+  crashed before `onBind` — the feed could never appear. This,
+  not (only) the 0.5.1 package-visibility issue, is why the
+  panel was inaccessible.
+- **Fix:** define an `android_main` stub with the same
+  signature rustyhome uses
+  (`fn android_main(app: android_activity::AndroidApp)`); the
+  host-driven path never calls it, and the stub is a no-op if
+  it ever were routed to. Removing the native-activity glue
+  instead would mean surgery across vendored gpui-mobile's
+  `jni.rs`; the stub is the minimal, safe change.
+- **CI gate:** `scripts/check-native-symbols.sh` runs in both
+  the Android and Release workflows on the built `.so` and on
+  the packaged APK, failing if `android_main` is undefined or
+  not a defined text symbol. It fails on the 0.5.1 `.so` and
+  passes on 0.5.2.
+- **Attach diagnostics:** `attachPanel` no longer fails
+  silently — a null window token and `BadTokenException` now
+  record the bind/attach diagnostic shown in Settings
+  ("Overlay bind status"), as does a successful attach
+  ("ok: bound, panel attached").
+- **Stale unbind:** `onUnbind` captures a bind generation
+  counter (incremented on every successful bind); its posted
+  teardown is skipped if a fresher bind superseded it, so a
+  stale unbind cannot detach/mute a new binding.
+- **Surface mode:** `nativeSurfaceDestroyed(mode)` now only
+  destroys the GPUI host surface when the mode matches the
+  current surface mode; stale destroys from panel/main/settings
+  no longer tear down the live surface.
+- Not device-verified yet: needs Adam's check that the panel
+  opens from rustyhome (swipe right on the first screen) and
+  Settings shows "Overlay bind status: ok: bound, panel
+  attached".
+
 ## 0.5.1 — feed not accessible in rustyhome (candidate fix)
 
 - **Package visibility:** the manifest `<queries>` only declared a
