@@ -3,6 +3,32 @@
 Release history before 0.5.1 is documented per version in
 [docs/FEED.md](docs/FEED.md).
 
+## 0.5.3 — JNI entry points crashed the process (emulator-reproduced)
+
+- **Root cause (reproduced on emulator, logcat):** every
+  `FeedBridge` JNI entry point declared its first argument as
+  `env: jni::Env`. `Env` is a multi-field struct, not FFI-safe;
+  the JVM passes a raw `JNIEnv*`, so every argument shifted and
+  the process SIGSEGV'd in `nativeInit` (fault addr 0x724) —
+  standalone crashed on launch and the overlay service died in
+  `onCreate` before `onBind` could return its binder, which
+  rustyhome reported as `connect_timeout`. This was present
+  since the 0.3.0 Rust+GPUI port; the 0.5.2 `android_main` fix
+  was real but this crash sat behind it.
+- **Fix:** all nine entry points take `EnvUnowned` (the
+  repr(transparent) FFI wrapper) and upgrade via `with_env`
+  (also catch_unwind, so panics cannot cross FFI).
+- **Bind hardening:** the overlay service no longer inits
+  native/GPUI in `onCreate`; bind connects first, native init
+  is lazy on attach and failures become a recorded diagnostic
+  instead of a dead bind.
+- **Emulator CI:** new workflow builds x86_64, launches the
+  standalone app and a debug bind harness that binds/attaches/
+  opens the panel exactly like rustyhome, asserting
+  CONNECTED + PANEL_OPEN with logcat/screenshot evidence.
+  Verified green before this release; not yet verified on
+  Adam's tablet.
+
 ## 0.5.2 — native library failed to load (root-cause fix)
 
 - **Root cause (verified in the shipped `.so`):** since the

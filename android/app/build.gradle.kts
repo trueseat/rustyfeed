@@ -14,8 +14,8 @@ android {
         // Literal version info (F-Droid checkupdates reads these,
         // never runs Gradle). Scheme mirrors rustyhome:
         // versionCode = major*10000 + minor*100 + patch.
-        versionCode = 502
-        versionName = "0.5.2"
+        versionCode = 503
+        versionName = "0.5.3"
         // Rust/GPUI native library, same ABI as rustyhome.
         // Emulator CI overrides with -Prustyfeed.abi=x86_64.
         ndk {

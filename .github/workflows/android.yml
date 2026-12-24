@@ -41,6 +41,13 @@ jobs:
             exit 1
           fi
           echo "privacy gates ok"
+          # JNI ABI gate (0.5.3): entry points must take
+          # EnvUnowned, never Env (not FFI-safe; SIGSEGV).
+          if grep -RnE 'extern "(C|system)" fn Java_' -A2 crates | grep -E ':\s*Env[,)]'; then
+            echo "FAIL: JNI entry point takes jni::Env (use EnvUnowned)"
+            exit 1
+          fi
+          echo "jni abi gate ok"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
