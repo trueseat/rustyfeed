@@ -1,0 +1,103 @@
+name: Emulator repro
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
+
+      - name: Install SDK packages
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: Build Rust cdylib (x86_64, release)
+        run: |
+          cargo ndk -t x86_64 --platform 26 \
+            -o android/app/src/main/jniLibs \
+            build --release --locked -p rustyfeed
+          ls -lh android/app/src/main/jniLibs/x86_64/
+
+      - name: Build debug APK (x86_64)
+        working-directory: android
+        run: ./gradlew assembleDebug -Prustyfeed.abi=x86_64 --stacktrace
+
+      - name: Run on emulator (standalone + overlay service)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            set -x
+            mkdir -p emulator-out
+            adb shell getprop ro.product.cpu.abilist | tee emulator-out/abi.txt
+            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+            adb shell pm list packages | grep rustyhome || true
+            adb logcat -c
+            adb shell am start -W -n dev.rustyhome.feed/.MainActivity | tee emulator-out/am-start.txt || true
+            sleep 20
+            adb shell pidof dev.rustyhome.feed | tee emulator-out/pid.txt || true
+            adb shell dumpsys activity activities | grep -A5 -i rustyhome > emulator-out/activity.txt || true
+            adb shell dumpsys window windows | grep -i -A3 rustyhome > emulator-out/windows.txt || true
+            adb exec-out screencap -p > emulator-out/standalone.png || true
+            adb logcat -d > emulator-out/logcat-standalone.txt || true
+            adb shell am force-stop dev.rustyhome.feed || true
+            adb logcat -c
+            adb shell am start -W -n dev.rustyhome.feed/.BindTestActivity | tee emulator-out/am-bindtest.txt || true
+            sleep 15
+            adb shell pidof dev.rustyhome.feed | tee emulator-out/pid-service.txt || true
+            adb shell dumpsys activity services dev.rustyhome.feed > emulator-out/services.txt || true
+            adb exec-out screencap -p > emulator-out/panel.png || true
+            adb logcat -d > emulator-out/logcat-service.txt || true
+            grep -E 'BINDTEST|FATAL|Fatal signal|rustyfeed nativeInit|gpui-main' emulator-out/logcat-standalone.txt emulator-out/logcat-service.txt | head -n 300 || true
+            test -s emulator-out/pid.txt
+            test -s emulator-out/pid-service.txt
+            grep -q 'BINDTEST.*CONNECTED' emulator-out/logcat-service.txt
+            grep -q 'BINDTEST.*PANEL_OPEN' emulator-out/logcat-service.txt
+            ! grep -q 'Fatal signal' emulator-out/logcat-standalone.txt
+            ! grep -q 'Fatal signal' emulator-out/logcat-service.txt
+
+      - name: Upload emulator evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-evidence
+          path: emulator-out/
+          if-no-files-found: warn

@@ -1,6 +1,6 @@
 [package]
 name = "rustyfeed"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2021"
 publish = false
 description = "rustyfeed: GPUI -1 feed panel companion for rustyhome"

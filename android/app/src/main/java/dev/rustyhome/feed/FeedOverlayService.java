@@ -120,8 +120,37 @@ public final class FeedOverlayService extends Service {
         super.onCreate();
         instance = this;
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
-        FeedBridge.init(this);
-        hasContent = FeedBridge.nativeHasContent();
+        // Deliberately no native/GPUI init here (0.5.3): onCreate
+        // runs before onBind returns the binder, so a native
+        // crash/hang here makes the launcher's bindService never
+        // connect (connect_timeout) with no panel and no error
+        // surface. Native init is lazy, on first attach, after
+        // the bind has connected; failures are recorded as a
+        // diagnostic instead of killing the bind.
+    }
+
+    private volatile boolean nativeReady;
+    private volatile String nativeError;
+
+    /** Lazy native init; false (with diagnostic) on failure. */
+    private boolean ensureNative() {
+        if (nativeReady) return true;
+        if (nativeError != null) return false;
+        try {
+            FeedBridge.init(this);
+            hasContent = FeedBridge.nativeHasContent();
+            nativeReady = true;
+            return true;
+        } catch (Throwable t) {
+            nativeError = t.getClass().getSimpleName() + ": " + t.getMessage();
+            recordBindDiagnostic("native init failed: " + nativeError);
+            return false;
+        }
+    }
+
+    private void safeNativeEvent(String event) {
+        if (!nativeReady) return;
+        try { FeedBridge.nativeEvent(event); } catch (Throwable ignored) {}
     }
 
     @Override
@@ -215,8 +244,14 @@ public final class FeedOverlayService extends Service {
         } catch (RuntimeException ignored) {
             // Diagnostics must never break the bind path.
         }
-        // onCreate already initialised the bridge before onBind.
-        FeedBridge.nativeEvent("overlay_bind\n" + status);
+        // Push to Rust only if native is already up; recording a
+        // diagnostic must never load/init native (bind path).
+        if (nativeReady) {
+            try {
+                FeedBridge.nativeEvent("overlay_bind\n" + status);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @Override
@@ -273,6 +308,7 @@ public final class FeedOverlayService extends Service {
         windowToken = token;
         lastStatusSent = -1;
 
+        if (!ensureNative()) return;
         if (panelView == null) panelView = createPanelView();
         int width = displayWidthPx();
         panelParams = new WindowManager.LayoutParams(
@@ -313,7 +349,7 @@ public final class FeedOverlayService extends Service {
             // callback; a panel already fully open refreshes.
             applyProgress(progress);
             if (progress >= 1f) {
-                FeedBridge.nativeEvent("panel_open");
+                safeNativeEvent("panel_open");
             }
         }
     }
@@ -476,7 +512,7 @@ public final class FeedOverlayService extends Service {
         if (progress == target) {
             applyProgress(target);
             if (target >= 1f) {
-                FeedBridge.nativeEvent("panel_open");
+                safeNativeEvent("panel_open");
             }
             return;
         }
@@ -493,7 +529,7 @@ public final class FeedOverlayService extends Service {
             public void onAnimationEnd(Animator animation) {
                 applyProgress(target);
                 if (target >= 1f) {
-                    FeedBridge.nativeEvent("panel_open");
+                    safeNativeEvent("panel_open");
                 }
             }
         });
@@ -681,7 +717,7 @@ public final class FeedOverlayService extends Service {
                 public void run() {
                     if (panelView != null) panelView.invalidate();
                     if (progress > 0) {
-                        FeedBridge.nativeEvent("panel_open");
+                        safeNativeEvent("panel_open");
                     }
                 }
             });
@@ -704,9 +740,7 @@ public final class FeedOverlayService extends Service {
 
         @Override
         public boolean hasOverlayContent() {
-            FeedBridge.init(FeedOverlayService.this);
-            hasContent = FeedBridge.nativeHasContent();
-            return hasContent;
+            return ensureNative() && hasContent;
         }
 
         @Override
@@ -734,12 +768,14 @@ public final class FeedOverlayService extends Service {
     }
 
     private void resumePanel() {
-        hasContent = FeedBridge.nativeHasContent();
+        if (nativeReady) {
+            try { hasContent = FeedBridge.nativeHasContent(); } catch (Throwable ignored) {}
+        }
         if (attached && panelView != null) {
             panelView.setVisibility(progress > 0 ? View.VISIBLE : View.GONE);
         }
         if (progress > 0) {
-            FeedBridge.nativeEvent("panel_open");
+            safeNativeEvent("panel_open");
         }
     }
 }

@@ -18,7 +18,8 @@
 use crate::engine::{Engine, HttpClient, HttpResponse, MAX_BODY_BYTES};
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jobject};
-use jni::{Env, JavaVM};
+use jni::errors::ThrowRuntimeExAndDefault;
+use jni::{Env, EnvUnowned, JavaVM};
 use rustyfeed_core::settings::Settings;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -271,215 +272,272 @@ fn b64_decode(s: &str) -> Vec<u8> {
 }
 
 // ---- JNI entry points (dev.rustyhome.feed.FeedBridge) ----
+//
+// CRITICAL (0.5.3, emulator-reproduced SIGSEGV): the first JNI
+// argument must be `EnvUnowned`, the repr(transparent) FFI-safe
+// wrapper around the raw JNIEnv pointer the JVM passes.
+// `jni::Env` is a multi-field struct (raw + level + owns flag)
+// that is NOT FFI-safe; declaring `env: Env` here (0.3.0-0.5.2)
+// shifted every argument and dereferenced garbage, crashing
+// the process in nativeInit before the overlay service could
+// return its binder (connect_timeout in rustyhome) and before
+// the standalone activity could draw. Upgrade via with_env,
+// which also catch_unwinds so panics cannot cross FFI.
 
 /// Called once from Java (service or activity, whichever starts
 /// first): captures VM + bridge class, builds the engine from
 /// the prefs dump, starts the GPUI render thread.
 #[no_mangle]
-pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeInit(
-    mut env: Env,
-    class: JClass,
-    files_dir: JString,
-    prefs_dump: JString,
+pub extern "system" fn Java_dev_rustyhome_feed_FeedBridge_nativeInit<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    class: JClass<'caller>,
+    files_dir: JString<'caller>,
+    prefs_dump: JString<'caller>,
     tz_offset_minutes: jint,
 ) {
-    if let Ok(vm) = env.get_java_vm() {
-        let _ = JAVA_VM.set(vm);
-    }
-    if let Ok(global) = env.new_global_ref(&class) {
-        // Leak the global ref: process lifetime, like the VM.
-        let raw = AsRef::<JObject>::as_ref(&global).as_raw() as usize;
-        std::mem::forget(global);
-        BRIDGE_CLASS.store(raw, std::sync::atomic::Ordering::SeqCst);
-    }
-    if ENGINE.get().is_some() {
-        return;
-    }
-    android_logger::init_once(
-        android_logger::Config::default()
-            .with_max_level(log::LevelFilter::Info)
-            .with_tag("rustyfeed"),
-    );
-    gpui_mobile::android::jni::install_panic_hook();
-    let files_dir = get_string(&mut env, &files_dir);
-    let prefs_dump = get_string(&mut env, &prefs_dump);
-    let settings = Settings::from_dump(&prefs_dump);
-    crate::agent::init(
-        &PathBuf::from(&files_dir),
-        tz_offset_minutes,
-        settings.wykop_tags(),
-    );
-    crate::endpoint::init(&PathBuf::from(&files_dir));
-    let engine = Engine::new(
-        PathBuf::from(files_dir),
-        Arc::new(JavaHttp),
-        tz_offset_minutes,
-        settings,
-    );
-    *engine.on_settings_changed.lock().unwrap() = Some(Box::new(|settings: &Settings| {
-        apply_prefs(&settings.to_dump());
-    }));
-    let _ = ENGINE.set(engine);
-    crate::start_gpui();
-    log::info!("rustyfeed nativeInit done");
+    unowned_env
+        .with_env(|env| -> Result<(), jni::errors::Error> {
+            if let Ok(vm) = env.get_java_vm() {
+                let _ = JAVA_VM.set(vm);
+            }
+            if let Ok(global) = env.new_global_ref(&class) {
+                // Leak the global ref: process lifetime, like the VM.
+                let raw = AsRef::<JObject>::as_ref(&global).as_raw() as usize;
+                std::mem::forget(global);
+                BRIDGE_CLASS.store(raw, std::sync::atomic::Ordering::SeqCst);
+            }
+            if ENGINE.get().is_some() {
+                return Ok(());
+            }
+            android_logger::init_once(
+                android_logger::Config::default()
+                    .with_max_level(log::LevelFilter::Info)
+                    .with_tag("rustyfeed"),
+            );
+            gpui_mobile::android::jni::install_panic_hook();
+            let files_dir = get_string(env, &files_dir);
+            let prefs_dump = get_string(env, &prefs_dump);
+            let settings = Settings::from_dump(&prefs_dump);
+            crate::agent::init(
+                &PathBuf::from(&files_dir),
+                tz_offset_minutes,
+                settings.wykop_tags(),
+            );
+            crate::endpoint::init(&PathBuf::from(&files_dir));
+            let engine = Engine::new(
+                PathBuf::from(files_dir),
+                Arc::new(JavaHttp),
+                tz_offset_minutes,
+                settings,
+            );
+            *engine.on_settings_changed.lock().unwrap() =
+                Some(Box::new(|settings: &Settings| {
+                    apply_prefs(&settings.to_dump());
+                }));
+            let _ = ENGINE.set(engine);
+            crate::start_gpui();
+            log::info!("rustyfeed nativeInit done");
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// Register the current Activity with gpui-mobile (IME + a11y).
 #[no_mangle]
-pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeSetHostActivity(
-    mut env: Env,
-    _class: JClass,
-    activity: JObject,
+pub extern "system" fn Java_dev_rustyhome_feed_FeedBridge_nativeSetHostActivity<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    activity: JObject<'caller>,
 ) {
-    if let Err(e) = gpui_mobile::android::jni::set_host_activity(&mut env, &activity) {
-        log::warn!("set_host_activity failed: {e}");
-    }
+    unowned_env
+        .with_env(|env| -> Result<(), jni::errors::Error> {
+            if let Err(e) = gpui_mobile::android::jni::set_host_activity(env, &activity) {
+                log::warn!("set_host_activity failed: {e}");
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeSurfaceCreated(
-    env: Env,
-    _class: JClass,
-    surface: JObject,
+pub extern "system" fn Java_dev_rustyhome_feed_FeedBridge_nativeSurfaceCreated<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    surface: JObject<'caller>,
     scale: f32,
     mode_arg: jint,
 ) {
-    *MODE.lock().unwrap() = mode_arg;
-    queue_event(format!("mode {mode_arg}"));
-    let window = unsafe {
-        ndk::native_window::NativeWindow::from_surface(
-            env.get_raw() as *mut std::ffi::c_void as *mut _,
-            surface.as_raw() as *mut std::ffi::c_void as *mut _,
-        )
-    };
-    match window {
-        Some(window) => {
-            gpui_mobile::android::host::surface_created(window, scale);
-            gpui_mobile::android::host::resumed();
-        }
-        None => log::error!("ANativeWindow_fromSurface returned null"),
-    }
+    unowned_env
+        .with_env(|env| -> Result<(), jni::errors::Error> {
+            *MODE.lock().unwrap() = mode_arg;
+            queue_event(format!("mode {mode_arg}"));
+            let window = unsafe {
+                ndk::native_window::NativeWindow::from_surface(
+                    env.get_raw() as *mut std::ffi::c_void as *mut _,
+                    surface.as_raw() as *mut std::ffi::c_void as *mut _,
+                )
+            };
+            match window {
+                Some(window) => {
+                    gpui_mobile::android::host::surface_created(window, scale);
+                    gpui_mobile::android::host::resumed();
+                }
+                None => log::error!("ANativeWindow_fromSurface returned null"),
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeSurfaceDestroyed(
-    _env: Env,
-    _class: JClass,
+pub extern "system" fn Java_dev_rustyhome_feed_FeedBridge_nativeSurfaceDestroyed<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
     mode_arg: jint,
 ) {
-    // Respect the mode: panel/main/settings share one GPUI host,
-    // so a stale destroy from a surface that is no longer current
-    // must not tear down the live surface (0.5.2).
-    let current = mode();
-    if crate::surface_destroy_applies(current, mode_arg) {
-        gpui_mobile::android::host::surface_destroyed();
-    } else {
-        log::info!("ignoring surfaceDestroyed for stale mode {mode_arg} (current mode {current})");
-    }
+    unowned_env
+        .with_env(|_env| -> Result<(), jni::errors::Error> {
+            // Respect the mode: panel/main/settings share one GPUI
+            // host, so a stale destroy from a surface that is no
+            // longer current must not tear down the live surface.
+            let current = mode();
+            if crate::surface_destroy_applies(current, mode_arg) {
+                gpui_mobile::android::host::surface_destroyed();
+            } else {
+                log::info!(
+                    "ignoring surfaceDestroyed for stale mode {mode_arg} (current mode {current})"
+                );
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeMotion(
-    mut env: Env,
-    _class: JClass,
+pub extern "system" fn Java_dev_rustyhome_feed_FeedBridge_nativeMotion<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
     action: jint,
     action_index: jint,
-    ids: JObject,
-    xs: JObject,
-    ys: JObject,
+    ids: JObject<'caller>,
+    xs: JObject<'caller>,
+    ys: JObject<'caller>,
 ) {
-    let read_ints = |env: &mut Env, obj: &JObject| -> Vec<i32> {
-        let arr = unsafe { jni::objects::JIntArray::from_raw(env, obj.as_raw()) };
-        let len = env.get_array_length(&arr).unwrap_or(0);
-        let mut buf = vec![0i32; len.max(0) as usize];
-        if env.get_int_array_region(&arr, 0, &mut buf).is_err() {
-            env.exception_clear();
-            return Vec::new();
-        }
-        buf
-    };
-    let read_floats = |env: &mut Env, obj: &JObject| -> Vec<f32> {
-        let arr = unsafe { jni::objects::JFloatArray::from_raw(env, obj.as_raw()) };
-        let len = env.get_array_length(&arr).unwrap_or(0);
-        let mut buf = vec![0f32; len.max(0) as usize];
-        if env.get_float_array_region(&arr, 0, &mut buf).is_err() {
-            env.exception_clear();
-            return Vec::new();
-        }
-        buf
-    };
-    let ids = read_ints(&mut env, &ids);
-    let xs = read_floats(&mut env, &xs);
-    let ys = read_floats(&mut env, &ys);
-    let pointers: Vec<gpui_mobile::android::host::Pointer> = ids
-        .iter()
-        .enumerate()
-        .map(|(i, id)| gpui_mobile::android::host::Pointer {
-            id: *id,
-            x: xs.get(i).copied().unwrap_or(0.0),
-            y: ys.get(i).copied().unwrap_or(0.0),
+    unowned_env
+        .with_env(|env| -> Result<(), jni::errors::Error> {
+            let read_ints = |env: &mut Env, obj: &JObject| -> Vec<i32> {
+                let arr = unsafe { jni::objects::JIntArray::from_raw(env, obj.as_raw()) };
+                let len = env.get_array_length(&arr).unwrap_or(0);
+                let mut buf = vec![0i32; len.max(0) as usize];
+                if env.get_int_array_region(&arr, 0, &mut buf).is_err() {
+                    env.exception_clear();
+                    return Vec::new();
+                }
+                buf
+            };
+            let read_floats = |env: &mut Env, obj: &JObject| -> Vec<f32> {
+                let arr = unsafe { jni::objects::JFloatArray::from_raw(env, obj.as_raw()) };
+                let len = env.get_array_length(&arr).unwrap_or(0);
+                let mut buf = vec![0f32; len.max(0) as usize];
+                if env.get_float_array_region(&arr, 0, &mut buf).is_err() {
+                    env.exception_clear();
+                    return Vec::new();
+                }
+                buf
+            };
+            let ids = read_ints(env, &ids);
+            let xs = read_floats(env, &xs);
+            let ys = read_floats(env, &ys);
+            let pointers: Vec<gpui_mobile::android::host::Pointer> = ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| gpui_mobile::android::host::Pointer {
+                    id: *id,
+                    x: xs.get(i).copied().unwrap_or(0.0),
+                    y: ys.get(i).copied().unwrap_or(0.0),
+                })
+                .collect();
+            gpui_mobile::android::host::motion_event(
+                action as u32,
+                action_index.max(0) as usize,
+                &pointers,
+            );
+            Ok(())
         })
-        .collect();
-    gpui_mobile::android::host::motion_event(
-        action as u32,
-        action_index.max(0) as usize,
-        &pointers,
-    );
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeKey(
-    _env: Env,
-    _class: JClass,
+pub extern "system" fn Java_dev_rustyhome_feed_FeedBridge_nativeKey<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
     key_code: jint,
     action: jint,
     meta_state: jint,
 ) {
-    gpui_mobile::android::host::key(key_code, action, meta_state);
+    unowned_env
+        .with_env(|_env| -> Result<(), jni::errors::Error> {
+            gpui_mobile::android::host::key(key_code, action, meta_state);
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeEvent(
-    mut env: Env,
-    _class: JClass,
-    event: JString,
+pub extern "system" fn Java_dev_rustyhome_feed_FeedBridge_nativeEvent<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    event: JString<'caller>,
 ) {
-    queue_event(get_string(&mut env, &event));
+    unowned_env
+        .with_env(|env| -> Result<(), jni::errors::Error> {
+            queue_event(get_string(env, &event));
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
-pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeHasContent(
-    _env: Env,
-    _class: JClass,
+pub extern "system" fn Java_dev_rustyhome_feed_FeedBridge_nativeHasContent<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
 ) -> jboolean {
-    match engine() {
-        Some(engine) => engine.settings().has_any_source(),
-        None => true,
-    }
+    unowned_env
+        .with_env(|_env| -> Result<jboolean, jni::errors::Error> {
+            Ok(match engine() {
+                Some(engine) => engine.settings().has_any_source(),
+                None => true,
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// MCP-shaped agent dispatch (AgentService IPC); caller is
 /// Binder-verified in Java.
 #[no_mangle]
-pub extern "C" fn Java_dev_rustyhome_feed_FeedBridge_nativeAgentCall(
-    mut env: Env,
-    _class: JClass,
-    request_json: JString,
-    caller: JString,
+pub extern "system" fn Java_dev_rustyhome_feed_FeedBridge_nativeAgentCall<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    request_json: JString<'caller>,
+    caller: JString<'caller>,
 ) -> jni::sys::jstring {
-    let request = get_string(&mut env, &request_json);
-    let caller = get_string(&mut env, &caller);
-    let response = match engine() {
-        Some(engine) => crate::agent::dispatch(&engine, &request, &caller),
-        None => "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"engine not initialised\"}}".into(),
-    };
-    match env.new_string(&response) {
-        Ok(s) => s.into_raw(),
-        Err(_) => {
-            env.exception_clear();
-            std::ptr::null_mut()
-        }
-    }
+    unowned_env
+        .with_env(|env| -> Result<jni::sys::jstring, jni::errors::Error> {
+            let request = get_string(env, &request_json);
+            let caller = get_string(env, &caller);
+            let response = match engine() {
+                Some(engine) => crate::agent::dispatch(&engine, &request, &caller),
+                None => "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"engine not initialised\"}}".into(),
+            };
+            Ok(match env.new_string(&response) {
+                Ok(s) => s.into_raw(),
+                Err(_) => {
+                    env.exception_clear();
+                    std::ptr::null_mut()
+                }
+            })
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 // Keep jobject import used on all cfgs of this module.
